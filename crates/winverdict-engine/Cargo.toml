@@ -1,0 +1,13 @@
+[package]
+name = "winverdict-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Deterministic rule engine, health scoring, snapshot diffing, and report exporters for WinVerdict."
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+winverdict-core.workspace = true

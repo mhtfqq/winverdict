@@ -1,0 +1,340 @@
+use crate::{PrivilegeLevel, ProbeStatus};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+
+/// Envelope tracking execution status and timing of a single domain collector.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProbeOutcome<T> {
+    pub status: ProbeStatus,
+    pub required_privilege: PrivilegeLevel,
+    pub duration_ms: u64,
+    pub note: Option<String>,
+    pub data: Option<T>,
+}
+
+impl<T> ProbeOutcome<T> {
+    pub fn ok(data: T, duration_ms: u64, required_privilege: PrivilegeLevel) -> Self {
+        Self {
+            status: ProbeStatus::Ok,
+            required_privilege,
+            duration_ms,
+            note: None,
+            data: Some(data),
+        }
+    }
+
+    pub fn partial(
+        data: T,
+        duration_ms: u64,
+        required_privilege: PrivilegeLevel,
+        note: impl Into<String>,
+    ) -> Self {
+        Self {
+            status: ProbeStatus::Partial,
+            required_privilege,
+            duration_ms,
+            note: Some(note.into()),
+            data: Some(data),
+        }
+    }
+
+    pub fn requires_elevation(duration_ms: u64, note: impl Into<String>) -> Self {
+        Self {
+            status: ProbeStatus::RequiresElevation,
+            required_privilege: PrivilegeLevel::Elevated,
+            duration_ms,
+            note: Some(note.into()),
+            data: None,
+        }
+    }
+
+    pub fn unsupported(note: impl Into<String>) -> Self {
+        Self {
+            status: ProbeStatus::Unsupported,
+            required_privilege: PrivilegeLevel::Standard,
+            duration_ms: 0,
+            note: Some(note.into()),
+            data: None,
+        }
+    }
+
+    pub fn failed(duration_ms: u64, note: impl Into<String>) -> Self {
+        Self {
+            status: ProbeStatus::Failed,
+            required_privilege: PrivilegeLevel::Standard,
+            duration_ms,
+            note: Some(note.into()),
+            data: None,
+        }
+    }
+}
+
+/// Machine hardware & OS baseline identity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SystemIdentity {
+    pub computer_name: String,
+    pub username: String,
+    pub os_name: String,
+    pub os_build: String,
+    pub architecture: String,
+    pub uptime_seconds: u64,
+}
+
+impl Default for SystemIdentity {
+    fn default() -> Self {
+        Self {
+            computer_name: "Unknown".to_string(),
+            username: "Unknown".to_string(),
+            os_name: "Windows 11".to_string(),
+            os_build: "Unknown".to_string(),
+            architecture: std::env::consts::ARCH.to_string(),
+            uptime_seconds: 0,
+        }
+    }
+}
+
+/// Complete versioned telemetry payload captured by all domain collectors.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TelemetrySnapshot {
+    pub schema_version: u32,
+    pub captured_at: DateTime<Utc>,
+    pub elevated: bool,
+    pub system: SystemIdentity,
+    pub boot: ProbeOutcome<BootTelemetry>,
+    pub cpu: ProbeOutcome<CpuTelemetry>,
+    pub memory: ProbeOutcome<MemoryTelemetry>,
+    pub process: ProbeOutcome<ProcessTelemetry>,
+    pub storage: ProbeOutcome<StorageTelemetry>,
+}
+
+// ---------------------------------------------------------------------------
+// Domain 1: Boot, Startup & Persistence
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartupSource {
+    HkcuRun,
+    HklmRun,
+    HklmWow64Run,
+    UserStartupFolder,
+    CommonStartupFolder,
+}
+
+impl StartupSource {
+    pub const fn label(&self) -> &'static str {
+        match self {
+            StartupSource::HkcuRun => "HKCU\\...\\Run",
+            StartupSource::HklmRun => "HKLM\\...\\Run",
+            StartupSource::HklmWow64Run => "HKLM\\WOW6432Node\\...\\Run",
+            StartupSource::UserStartupFolder => "User Startup Folder",
+            StartupSource::CommonStartupFolder => "All Users Startup Folder",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StartupItem {
+    pub name: String,
+    pub command: String,
+    pub source: StartupSource,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BootDegradationEvent {
+    pub name: String,
+    pub path: Option<String>,
+    pub total_time_ms: u64,
+    pub degradation_ms: u64,
+    pub timestamp: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ServiceEntry {
+    pub service_name: String,
+    pub display_name: String,
+    pub binary_path: String,
+    pub running: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScheduledTaskEntry {
+    pub name: String,
+    pub path: String,
+    pub trigger_summary: String,
+    pub repeat_interval_minutes: Option<u32>,
+    pub command: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BootTelemetry {
+    pub last_boot_total_ms: Option<u64>,
+    pub main_path_boot_ms: Option<u64>,
+    pub post_boot_ms: Option<u64>,
+    pub last_boot_time: Option<DateTime<Utc>>,
+    pub boot_degradations: Vec<BootDegradationEvent>,
+    pub startup_items: Vec<StartupItem>,
+    pub third_party_auto_services: Vec<ServiceEntry>,
+    pub scheduled_tasks: Vec<ScheduledTaskEntry>,
+}
+
+// ---------------------------------------------------------------------------
+// Domain 2: CPU, Topology & Throttling
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CpuTelemetry {
+    pub brand_name: String,
+    pub physical_cores: u32,
+    pub logical_processors: u32,
+    pub performance_cores: Option<u32>,
+    pub efficiency_cores: Option<u32>,
+    pub numa_nodes: u32,
+    pub current_mhz: Option<u32>,
+    pub max_mhz: Option<u32>,
+    pub mhz_limit: Option<u32>,
+    pub utilization_pct: Option<f64>,
+    pub pct_max_frequency: Option<f64>,
+    pub processor_queue_length: Option<f64>,
+    pub context_switches_per_sec: Option<f64>,
+    pub vbs_enabled: Option<bool>,
+    pub hvci_enabled: Option<bool>,
+}
+
+// ---------------------------------------------------------------------------
+// Domain 3: Memory & Leak Forensics
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoryDimmInfo {
+    pub device_locator: String,
+    pub bank_locator: String,
+    pub size_mb: u64,
+    pub rated_speed_mts: Option<u32>,
+    pub configured_speed_mts: Option<u32>,
+    pub memory_type: String,
+    pub manufacturer: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProcessResourceOutlier {
+    pub pid: u32,
+    pub name: String,
+    pub path: Option<String>,
+    pub handle_count: u32,
+    pub gdi_objects: u32,
+    pub user_objects: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MemoryTelemetry {
+    pub total_physical_bytes: u64,
+    pub available_physical_bytes: u64,
+    pub memory_load_pct: u32,
+    pub commit_total_bytes: u64,
+    pub commit_limit_bytes: u64,
+    pub kernel_paged_bytes: u64,
+    pub kernel_nonpaged_bytes: u64,
+    pub system_handle_count: u32,
+    pub system_process_count: u32,
+    pub page_reads_per_sec: Option<f64>,
+    pub pages_input_per_sec: Option<f64>,
+    pub modified_page_list_bytes: Option<u64>,
+    pub total_dimm_slots: Option<usize>,
+    pub smbios_dimms: Vec<MemoryDimmInfo>,
+    pub handle_outliers: Vec<ProcessResourceOutlier>,
+}
+
+// ---------------------------------------------------------------------------
+// Domain 4: Live Process & I/O Profiler
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProcessSample {
+    pub pid: u32,
+    pub name: String,
+    pub path: Option<String>,
+    pub cpu_pct: f64,
+    pub working_set_bytes: u64,
+    pub private_bytes: u64,
+    pub io_read_bytes_per_sec: f64,
+    pub io_write_bytes_per_sec: f64,
+    pub handle_count: u32,
+    pub gdi_objects: u32,
+    pub user_objects: u32,
+    pub eco_qos_enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProcessTelemetry {
+    pub sample_duration_ms: u64,
+    pub total_processes_seen: usize,
+    pub accessible_processes: usize,
+    pub processes: Vec<ProcessSample>,
+}
+
+// ---------------------------------------------------------------------------
+// Domain 5: Storage Health, Latency & Hygiene
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VolumeInfo {
+    pub mount_point: String,
+    pub label: String,
+    pub filesystem: String,
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+    pub is_os_volume: bool,
+    pub is_dev_drive: bool,
+}
+
+impl VolumeInfo {
+    pub fn free_pct(&self) -> f64 {
+        if self.total_bytes == 0 {
+            0.0
+        } else {
+            (self.free_bytes as f64 / self.total_bytes as f64) * 100.0
+        }
+    }
+
+    pub fn used_bytes(&self) -> u64 {
+        self.total_bytes.saturating_sub(self.free_bytes)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PhysicalDriveInfo {
+    pub drive_index: u32,
+    pub model: String,
+    pub bus_type: String,
+    pub is_os_drive: bool,
+    pub incurs_seek_penalty: Option<bool>,
+    pub trim_supported: Option<bool>,
+    pub temperature_celsius: Option<i32>,
+    pub avg_read_latency_ms: Option<f64>,
+    pub avg_write_latency_ms: Option<f64>,
+    pub avg_queue_length: Option<f64>,
+    pub disk_time_pct: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReclaimableBucket {
+    pub category: String,
+    pub path: String,
+    pub total_bytes: u64,
+    pub file_count: u64,
+    pub oldest_file_days: Option<u64>,
+    pub safe_to_clean: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StorageTelemetry {
+    pub volumes: Vec<VolumeInfo>,
+    pub physical_drives: Vec<PhysicalDriveInfo>,
+    pub reclaimable_buckets: Vec<ReclaimableBucket>,
+    pub trim_global_disabled: Option<bool>,
+}
