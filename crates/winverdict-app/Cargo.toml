@@ -25,6 +25,7 @@ tracing-subscriber.workspace = true
 winverdict-collectors.workspace = true
 winverdict-core.workspace = true
 winverdict-engine.workspace = true
+winverdict-remediate.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [

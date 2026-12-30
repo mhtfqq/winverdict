@@ -11,6 +11,9 @@ use winverdict_core::{
     AuditReport, CollectionContext, Domain, ScanProgressEvent, Severity, SnapshotDiff,
 };
 use winverdict_engine::{compare_reports, evaluate_snapshot};
+use winverdict_remediate::{
+    DryRunPreview, UndoJournal, default_journal_path, recommended_wsl_memory_gb,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppTab {
@@ -18,6 +21,7 @@ pub enum AppTab {
     Findings,
     LiveMonitor,
     Forensics,
+    SafeRemediate,
     CompareExport,
 }
 
@@ -69,6 +73,13 @@ pub struct WinVerdictApp {
     pub snapshot_diff: Option<SnapshotDiff>,
     pub anonymize_export: bool,
 
+    // Safe Remediator State (v0.3)
+    pub undo_journal: UndoJournal,
+    pub pending_preview: Option<DryRunPreview>,
+    pub pending_recycle_est: Option<(u64, u64)>,
+    pub wsl_memory_gb: u32,
+    pub wsl_auto_reclaim: String,
+
     // Non-intrusive notification bar (message, is_error)
     pub toast: Option<(String, bool)>,
 }
@@ -100,6 +111,11 @@ impl WinVerdictApp {
             target_report: None,
             snapshot_diff: None,
             anonymize_export: true,
+            undo_journal: UndoJournal::load_or_new(default_journal_path()),
+            pending_preview: None,
+            pending_recycle_est: None,
+            wsl_memory_gb: 8,
+            wsl_auto_reclaim: "gradual".to_string(),
             toast: None,
         };
 
@@ -255,6 +271,10 @@ impl WinVerdictApp {
                             "Evaluating diagnostic rules & health score...".to_string();
                     }
                     ScanProgressEvent::Completed(report) => {
+                        if let Some(mem) = &report.snapshot.memory.data {
+                            self.wsl_memory_gb =
+                                recommended_wsl_memory_gb(mem.total_physical_bytes);
+                        }
                         self.report = Some(*report);
                         self.scan_progress = 1.0;
                         self.scan_status = "Audit complete".to_string();
@@ -415,6 +435,7 @@ impl eframe::App for WinVerdictApp {
                     (AppTab::Findings, "Findings Explorer"),
                     (AppTab::LiveMonitor, "Live Monitor"),
                     (AppTab::Forensics, "System Forensics"),
+                    (AppTab::SafeRemediate, "Safe Remediator"),
                     (AppTab::CompareExport, "Compare & Export"),
                 ];
                 for (tab, label) in nav_items {
@@ -436,8 +457,8 @@ impl eframe::App for WinVerdictApp {
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.add_space(8.0);
                     ui.label(
-                        egui::RichText::new("100% Read-Only • Offline")
-                            .size(11.0)
+                        egui::RichText::new("Read-Only Audit • Opt-In Safe Fixes")
+                            .size(10.5)
                             .color(theme::muted_color(ui)),
                     );
                     if let Some(rep) = &self.report {
@@ -464,6 +485,7 @@ impl eframe::App for WinVerdictApp {
                         AppTab::Findings => views::findings::show(self, ui),
                         AppTab::LiveMonitor => views::live_monitor::show(self, ui),
                         AppTab::Forensics => views::forensics::show(self, ui),
+                        AppTab::SafeRemediate => views::remediate::show(self, ui),
                         AppTab::CompareExport => views::compare::show(self, ui),
                     }
                     ui.add_space(16.0);

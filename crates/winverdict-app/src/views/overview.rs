@@ -271,6 +271,7 @@ pub fn show(app: &mut WinVerdictApp, ui: &mut Ui) {
             );
         });
     } else {
+        let mut inspect_rule: Option<(Domain, String)> = None;
         for f in actionable {
             theme::card_frame(ui).show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -282,6 +283,9 @@ pub fn show(app: &mut WinVerdictApp, ui: &mut Ui) {
                     );
                     ui.label(RichText::new(&f.title).strong().size(13.5));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Inspect ->").clicked() {
+                            inspect_rule = Some((f.domain, f.rule_id.clone()));
+                        }
                         ui.label(
                             RichText::new(format!("-{} pts", f.score_impact))
                                 .monospace()
@@ -300,6 +304,12 @@ pub fn show(app: &mut WinVerdictApp, ui: &mut Ui) {
                 }
             });
             ui.add_space(6.0);
+        }
+        if let Some((dom, rule_id)) = inspect_rule {
+            app.filter_domain = Some(dom);
+            app.filter_severity = None;
+            app.search_query = rule_id;
+            app.active_tab = AppTab::Findings;
         }
     }
 }

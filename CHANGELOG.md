@@ -2,6 +2,20 @@
 
 All notable changes to **WinVerdict** are documented in this file.
 
+## [0.3.0] - 2026-12-31
+
+### Added
+- **Opt-In Safe Remediator (`winverdict-remediate` crate):**
+  - **Selective Safe Cache & Temp Hygiene:** Strictly allowlist-gated directory cleaner (`%TEMP%`, GPU shader caches, crash dumps, Windows Update cache, dev caches) plus `SHEmptyRecycleBinW` — rejects any path outside the vetted allowlist or containing `..` traversal.
+  - **Reversible Current-User Startup Manager:** Toggles `HKCU\...\Explorer\StartupApproved\Run` using Windows 11's native 12-byte Task Manager flag without deleting `Run` entries, storing exact prior bytes for 100% lossless rollback.
+  - **Reversible WSL2 `.wslconfig` Generator:** Safely writes or updates `memory=` and `autoMemoryReclaim=` while preserving unrelated user sections and storing original contents for 100% lossless rollback.
+  - **Mandatory Dry-Run Preview & Persistent Undo Journal:** Every remediation action requires explicit preview confirmation and records to `%LOCALAPPDATA%\WinVerdict\undo_journal.json` with one-click Rollback.
+  - **Windows System Restore Point Checkpoint:** Optional pre-flight `srclient.dll!SRSetRestorePointW` restore point button when running as Administrator.
+- **GUI Polish:**
+  - Added **Safe Remediator** navigation tab with live Dry-Run Preview card and Undo Journal history.
+  - Added **Inspect ->** drill-down buttons on Overview **Top Priority Bottlenecks** cards to jump straight to the matching rule in Findings Explorer.
+- **Automated Rollback Test Suite:** 5 new unit tests verifying path allowlist rejections, non-destructive dry-runs, and lossless `.wslconfig` rollback.
+
 ## [0.2.0] - 2026-12-31
 
 ### Added
