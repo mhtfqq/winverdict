@@ -1,4 +1,4 @@
-# WinVerdict Diagnostic Rules Catalog (`v0.2` — All 9 Domains, 34 Rules)
+# WinVerdict Diagnostic Rules Catalog (`v1.0` — All 9 Domains, 34 Rules)
 
 Every rule in `winverdict-engine` is pure, deterministic, and stateless—operating exclusively on a captured `TelemetrySnapshot`.
 

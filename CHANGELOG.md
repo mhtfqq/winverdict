@@ -2,6 +2,14 @@
 
 All notable changes to **WinVerdict** are documented in this file.
 
+## [1.0.0] - 2026-12-31
+
+### Added & Polished for Stable Release
+- Crisp pure-Rust 64x64 procedural application icon (`egui::IconData`) for taskbar and titlebar branding across x64 & ARM64 builds.
+- Updated Windows 11 `asInvoker` / PerMonitorV2 DPI manifest and workspace packages to `1.0.0`.
+- Complete end-to-end verification across all 5 crates (`cargo fmt`, `cargo clippy -- -D warnings`, 13 unit/integration tests, release binary build, and live 9-domain Windows 11 audit).
+- Updated [README.md](README.md), [docs/architecture.md](docs/architecture.md), [docs/rules-catalog.md](docs/rules-catalog.md), and [SECURITY.md](SECURITY.md) for public GitHub release.
+
 ## [0.3.0] - 2026-12-31
 
 ### Added

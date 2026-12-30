@@ -1,9 +1,11 @@
+mod icon;
 mod state;
 mod theme;
 mod views;
 
 use clap::Parser;
 use std::path::PathBuf;
+use std::sync::Arc;
 use winverdict_collectors::{collect_snapshot, is_elevated};
 use winverdict_core::{AuditReport, CollectionContext, ScanProgressEvent};
 use winverdict_engine::{
@@ -73,6 +75,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_title(format!(
                 "WinVerdict v{APP_VERSION} — Windows 11 Performance Auditor"
             ))
+            .with_icon(Arc::new(icon::build_app_icon()))
             .with_inner_size([1240.0, 800.0])
             .with_min_inner_size([960.0, 620.0]),
         ..Default::default()
