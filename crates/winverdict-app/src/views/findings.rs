@@ -48,7 +48,7 @@ pub fn show(app: &mut WinVerdictApp, ui: &mut Ui) {
             {
                 app.filter_domain = None;
             }
-            for dom in Domain::V01_CORE {
+            for dom in Domain::ALL {
                 if ui
                     .selectable_label(app.filter_domain == Some(dom), dom.short_name())
                     .clicked()

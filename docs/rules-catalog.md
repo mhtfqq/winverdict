@@ -1,4 +1,4 @@
-# WinVerdict Diagnostic Rules Catalog (`v0.1` Core)
+# WinVerdict Diagnostic Rules Catalog (`v0.2` — All 9 Domains, 34 Rules)
 
 Every rule in `winverdict-engine` is pure, deterministic, and stateless—operating exclusively on a captured `TelemetrySnapshot`.
 
@@ -24,3 +24,17 @@ Every rule in `winverdict-engine` is pure, deterministic, and stateless—operat
 | `STOR-003` | Storage | Warning / Critical | Disk latency `> 15 ms` (SSD) / `> 35 ms` (HDD) or avg queue depth `> 2.0` | 12 / 22 |
 | `STOR-004` | Storage | Warning / Critical | Global NTFS TRIM disabled (`DisableDeleteNotify != 0`) or drive temp `>= 70°C` | 10–20 |
 | `STOR-005` | Storage | Advisory | `>= 5 GB` of safe-to-clean temporary, crash dump, shader cache, or Recycle Bin files | 6 |
+| `KERN-001` | Kernel | Warning / Critical | Combined `% DPC Time + % Interrupt Time > 5%` (Warning) or `> 12%` (Critical) | 14 / 28 |
+| `KERN-002` | Kernel | Advisory | Global system timer resolution pinned at `<= 1.05 ms` via `NtQueryTimerResolution` | 5 |
+| `KERN-003` | Kernel | Warning / Critical | Recent WHEA errors, BugCheck `1001`, Kernel-Power `41`, or Minidumps in last 30 days | 14 / 26 |
+| `GPU-001` | GPU | Warning / Critical | DXGI dedicated VRAM `>= 90%` of budget or `>= 1 GB` shared system RAM spillover | 14 / 24 |
+| `GPU-002` | GPU | Warning | Display refresh rate `>= 15 Hz` below maximum supported Hz at current resolution | 10 |
+| `GPU-003` | GPU | Warning / Critical | GPU driver TDR resets (Display Event `4101`) logged in last 30 days | 14 / 25 |
+| `GPU-004` | GPU | Advisory | Desktop Window Manager (`dwm.exe`) holding `>= 600 MB` Private RAM | 6 |
+| `PWR-001` | Power | Advisory | Power Saver active on AC wall power, or High/Ultimate Performance active on battery | 6 |
+| `PWR-002` | Power | Advisory / Warning | Battery full-charge health `< 75%` of design capacity, or live discharge `>= 18 W` | 8–14 |
+| `PWR-003` | Power | Advisory | Modern Standby (S0ix) wake churn (`>= 25` Event `507` exits in 7 days on battery PC) | 6 |
+| `NET-001` | Network/OS | Warning | Physical NIC packet errors `>= 50`, discards `>= 500`, or wired Ethernet `<= 100 Mbps` | 10 |
+| `REL-001` | Network/OS | Warning / Critical | System storage/NTFS error events (`7`, `51`, `55`, `153`) logged in last 14 days | 15 / 30 |
+| `REL-002` | Network/OS | Warning | Repeated application crash/hang storm (`>= 5` Event `1000`/`1002` per app in 14 days) | 12 |
+| `REL-003` | Network/OS | Advisory | Unbounded WSL2 `vmmem` `>= 30%` host RAM without `.wslconfig` cap, or Defender scan load | 6 |

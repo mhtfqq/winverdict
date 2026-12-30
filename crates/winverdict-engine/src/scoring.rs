@@ -101,24 +101,12 @@ fn domain_probe_status(
         Domain::Memory => (snapshot.memory.status, snapshot.memory.note.clone()),
         Domain::Process => (snapshot.process.status, snapshot.process.note.clone()),
         Domain::Storage => (snapshot.storage.status, snapshot.storage.note.clone()),
-        Domain::Kernel => (
-            ProbeStatus::Unsupported,
-            Some("Scheduled for v0.2 Deep Scan (DPC/ISR latency & timer resolution).".to_string()),
-        ),
-        Domain::Gpu => (
-            ProbeStatus::Unsupported,
-            Some("Scheduled for v0.2 Deep Scan (DXGI VRAM & display refresh audit).".to_string()),
-        ),
-        Domain::Power => (
-            ProbeStatus::Unsupported,
-            Some("Scheduled for v0.2 Deep Scan (Battery wear & Modern Standby S0ix).".to_string()),
-        ),
+        Domain::Kernel => (snapshot.kernel.status, snapshot.kernel.note.clone()),
+        Domain::Gpu => (snapshot.gpu.status, snapshot.gpu.note.clone()),
+        Domain::Power => (snapshot.power.status, snapshot.power.note.clone()),
         Domain::NetworkReliability => (
-            ProbeStatus::Unsupported,
-            Some(
-                "Scheduled for v0.2 Deep Scan (NIC drops, Event Log crash storms & WSL2)."
-                    .to_string(),
-            ),
+            snapshot.network_reliability.status,
+            snapshot.network_reliability.note.clone(),
         ),
     }
 }

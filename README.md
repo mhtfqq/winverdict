@@ -15,20 +15,17 @@ WinVerdict diagnoses real Windows 11 performance bottlenecks directly from nativ
 
 ---
 
-## Diagnostic Domains
+## Diagnostic Domains (All 9 Active in `v0.2`)
 
-### Active in `v0.1` Core
 1. **Boot, Startup & Persistence** — Diagnostics-Performance Event IDs `100` & `101`, Registry `Run` + `StartupApproved` state, Startup folders, third-party `AUTO_START` services, and Task Scheduler 2.0 logon/boot/high-frequency tasks.
 2. **CPU, Topology & Throttling** — Physical/logical/hybrid P-core & E-core topology (`GetLogicalProcessorInformationEx`), processor MHz limits (`CallNtPowerInformation`), PDH frequency/queue contention, and neutral VBS/HVCI transparency.
 3. **Memory & Leak Forensics** — Hard page faults/sec vs. harmless Standby caching, Commit Charge pressure, Kernel Non-Paged/Paged Pool leak detection, Handle/GDI/USER object leaks, and pure-Rust **SMBIOS Type 17** single-channel / underclocked RAM detection.
 4. **Live Process & I/O Profiler** — Non-intrusive multi-second Win32 profiler measuring per-process CPU %, Private RAM, Disk Read/Write MB/s, Handle/GDI counts, and Windows 11 **EcoQoS / Efficiency Mode** status (automatically excluding WinVerdict's own PID).
 5. **Storage Health, Latency & Hygiene** — Volume capacity & SSD <15% SLC degradation alerts, `IOCTL_STORAGE_QUERY_PROPERTY` Seek Penalty (HDD vs. SSD), TRIM & drive temperature probes, PDH disk read/write latency & queue depth, and parallel reclaimable cache/temp/dump/Recycle Bin breakdown.
-
-### Planned for `v0.2` Deep Scan
-6. **Kernel, Driver & Timer Latency** — PDH `% DPC Time` / `% Interrupt Time`, `NtQueryTimerResolution` sub-2ms timer check, WHEA/BugCheck/Minidump forensics.
-7. **GPU, VRAM & Display Pipeline** — DXGI dedicated VRAM overflow to shared RAM, GPU engine saturation, monitor refresh-rate mismatch (e.g. 144 Hz panel stuck at 60 Hz), TDR Event `4101`.
-8. **Power, Battery & Modern Standby** — Active power scheme, battery wear % & live mW discharge (`IOCTL_BATTERY_QUERY_INFORMATION`), Modern Standby (S0ix) wake-drain Events `506/507`.
-9. **Network & OS Reliability** — NIC errors/drops, Event Log crash/hang/disk-error storms (`1000`, `1002`, `7/51/153`), Defender (`MsMpEng`) and WSL2 `.wslconfig` memory audit.
+6. **Kernel, Driver & Timer Latency** — PDH `% DPC Time` / `% Interrupt Time` / `DPCs Queued/sec`, read-only `NtQueryTimerResolution` sub-millisecond timer check, `EnumDeviceDrivers`, and 30-day WHEA-Logger / BugCheck `1001` / Kernel-Power `41` / Minidump forensics.
+7. **GPU, VRAM & Display Pipeline** — DXGI `IDXGIAdapter3::QueryVideoMemoryInfo` (dedicated VRAM budget vs. shared system RAM spillover), `EnumDisplaySettingsW` refresh-rate mismatch detection (e.g., 144 Hz display stuck at 60 Hz), HAGS status, 30-day Display TDR Event `4101`, and `dwm.exe` memory tracking.
+8. **Power, Battery & Modern Standby** — Active power scheme (`PowerGetActiveScheme`), battery capacity wear % & live wattage discharge (`IOCTL_BATTERY_QUERY_INFORMATION` / `IOCTL_BATTERY_QUERY_STATUS`), and 7-day Modern Standby (S0ix) Events `506`/`507` + wake sources.
+9. **Network & OS Reliability** — Physical NIC link speeds & packet errors/discards (`GetIfTable2`), active TCP connections (`GetExtendedTcpTable`), 14-day Storage/NTFS error events (`7`, `51`, `55`, `153`), Application crash/hang storms (`1000`, `1002`), Defender (`MsMpEng.exe`) and WSL2 `.wslconfig` memory audit.
 
 ---
 

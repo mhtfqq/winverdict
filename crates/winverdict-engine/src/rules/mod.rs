@@ -1,12 +1,16 @@
 pub mod boot;
 pub mod cpu;
+pub mod gpu;
+pub mod kernel;
 pub mod memory;
+pub mod network_reliability;
+pub mod power;
 pub mod process;
 pub mod storage;
 
 use winverdict_core::DiagnosticRule;
 
-/// Returns all built-in deterministic diagnostic rules for v0.1 Core.
+/// Returns all built-in deterministic diagnostic rules across all 9 domains (v0.2).
 pub fn all_rules() -> Vec<Box<dyn DiagnosticRule>> {
     vec![
         // Domain 1: Boot, Startup & Persistence
@@ -34,5 +38,23 @@ pub fn all_rules() -> Vec<Box<dyn DiagnosticRule>> {
         Box::new(storage::HighDiskLatencyRule),
         Box::new(storage::TrimAndThermalRule),
         Box::new(storage::ReclaimableStorageHygieneRule),
+        // Domain 6: Kernel, Driver & Timer Latency
+        Box::new(kernel::HighDpcInterruptLatencyRule),
+        Box::new(kernel::LowSystemTimerResolutionRule),
+        Box::new(kernel::KernelInstabilityAndWheaRule),
+        // Domain 7: GPU, VRAM & Display Pipeline
+        Box::new(gpu::GpuVramPressureRule),
+        Box::new(gpu::DisplayRefreshMismatchRule),
+        Box::new(gpu::GpuTdrDriverResetRule),
+        Box::new(gpu::DwmAndHagsAuditRule),
+        // Domain 8: Power, Battery & Modern Standby
+        Box::new(power::SuboptimalPowerPlanRule),
+        Box::new(power::BatteryHealthAndDischargeRule),
+        Box::new(power::ModernStandbyChurnRule),
+        // Domain 9: Network & OS Reliability
+        Box::new(network_reliability::NetworkErrorsAndLinkSpeedRule),
+        Box::new(network_reliability::StorageControllerErrorStormRule),
+        Box::new(network_reliability::ApplicationCrashStormRule),
+        Box::new(network_reliability::WslAndDefenderPressureRule),
     ]
 }

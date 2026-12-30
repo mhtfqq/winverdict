@@ -69,6 +69,21 @@ pub fn show(app: &mut WinVerdictApp, ui: &mut Ui) {
                     theme::INDIGO
                 },
             );
+            let dpc_isr = last.dpc_time_pct + last.interrupt_time_pct;
+            theme::stat_card(
+                ui,
+                "Kernel DPC + ISR",
+                &format!("{dpc_isr:.2}%"),
+                &format!(
+                    "DPC {:.1}% / ISR {:.1}%",
+                    last.dpc_time_pct, last.interrupt_time_pct
+                ),
+                if dpc_isr > 5.0 {
+                    theme::CORAL
+                } else {
+                    theme::EMERALD
+                },
+            );
         });
     } else {
         theme::card_frame(ui).show(ui, |ui| {
@@ -104,28 +119,63 @@ pub fn show(app: &mut WinVerdictApp, ui: &mut Ui) {
         .iter()
         .map(|t| [t.timestamp_secs, t.disk_write_latency_ms])
         .collect();
+    let dpc_pts: PlotPoints<'_> = app
+        .live_ticks
+        .iter()
+        .map(|t| [t.timestamp_secs, t.dpc_time_pct])
+        .collect();
+    let isr_pts: PlotPoints<'_> = app
+        .live_ticks
+        .iter()
+        .map(|t| [t.timestamp_secs, t.interrupt_time_pct])
+        .collect();
 
-    theme::card_frame(ui).show(ui, |ui| {
-        ui.label(RichText::new("CPU Utilization & Frequency (%)").strong());
-        Plot::new("plot_cpu_live")
-            .height(155.0)
-            .legend(Legend::default())
-            .include_y(0.0)
-            .include_y(100.0)
-            .allow_zoom(false)
-            .allow_drag(false)
-            .show(ui, |plot_ui| {
-                plot_ui.line(
-                    Line::new("CPU Utilization %", cpu_pts)
-                        .color(theme::CYAN)
-                        .width(2.0),
-                );
-                plot_ui.line(
-                    Line::new("% of Max Frequency", freq_pts)
-                        .color(theme::EMERALD)
-                        .width(1.6),
-                );
-            });
+    ui.columns(2, |cols| {
+        theme::card_frame(&cols[0]).show(&mut cols[0], |ui| {
+            ui.label(RichText::new("CPU Utilization & Frequency (%)").strong());
+            Plot::new("plot_cpu_live")
+                .height(145.0)
+                .legend(Legend::default())
+                .include_y(0.0)
+                .include_y(100.0)
+                .allow_zoom(false)
+                .allow_drag(false)
+                .show(ui, |plot_ui| {
+                    plot_ui.line(
+                        Line::new("CPU Utilization %", cpu_pts)
+                            .color(theme::CYAN)
+                            .width(2.0),
+                    );
+                    plot_ui.line(
+                        Line::new("% of Max Frequency", freq_pts)
+                            .color(theme::EMERALD)
+                            .width(1.6),
+                    );
+                });
+        });
+
+        theme::card_frame(&cols[1]).show(&mut cols[1], |ui| {
+            ui.label(RichText::new("Kernel DPC & Interrupt Latency Overhead (%)").strong());
+            Plot::new("plot_dpc_live")
+                .height(145.0)
+                .legend(Legend::default())
+                .include_y(0.0)
+                .include_y(10.0)
+                .allow_zoom(false)
+                .allow_drag(false)
+                .show(ui, |plot_ui| {
+                    plot_ui.line(
+                        Line::new("% DPC Time", dpc_pts)
+                            .color(theme::CORAL)
+                            .width(2.0),
+                    );
+                    plot_ui.line(
+                        Line::new("% Interrupt Time", isr_pts)
+                            .color(theme::AMBER)
+                            .width(1.8),
+                    );
+                });
+        });
     });
 
     ui.add_space(8.0);

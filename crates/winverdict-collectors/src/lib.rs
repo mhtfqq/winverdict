@@ -3,7 +3,15 @@ pub mod boot;
 #[cfg(windows)]
 pub mod cpu;
 #[cfg(windows)]
+pub mod gpu;
+#[cfg(windows)]
+pub mod kernel;
+#[cfg(windows)]
 pub mod memory;
+#[cfg(windows)]
+pub mod network_reliability;
+#[cfg(windows)]
+pub mod power;
 #[cfg(windows)]
 pub mod process;
 #[cfg(windows)]
@@ -29,6 +37,8 @@ pub struct LiveTick {
     pub disk_read_latency_ms: f64,
     pub disk_write_latency_ms: f64,
     pub disk_queue_length: f64,
+    pub dpc_time_pct: f64,
+    pub interrupt_time_pct: f64,
 }
 
 #[cfg(windows)]
@@ -65,15 +75,14 @@ pub fn open_settings_uri(_uri: &str) -> Result<(), String> {
     Err("Windows Settings deep-links are only supported on Windows.".to_string())
 }
 
-/// Executes all v0.1 Core domain collectors in sequence (with internal parallelism
-/// per collector) and streams real-time progress events back to the caller.
+/// Executes all 9 diagnostic domain collectors (v0.2 full coverage) and streams
+/// real-time progress events back to the caller.
 #[cfg(windows)]
 pub fn collect_snapshot<F>(ctx: &CollectionContext, mut on_progress: F) -> Option<TelemetrySnapshot>
 where
     F: FnMut(ScanProgressEvent),
 {
-    let domains = Domain::V01_CORE;
-    let total_steps = domains.len();
+    let total_steps = Domain::ALL.len();
     on_progress(ScanProgressEvent::Started {
         total_steps,
         quick_mode: ctx.quick_mode,
@@ -118,7 +127,7 @@ where
         return None;
     }
 
-    // 3. Live Process & I/O Profiler (also supplies handle/GDI counts for Memory forensics)
+    // 3. Live Process & I/O Profiler (also enriches Memory, GPU dwm.exe, Defender & WSL2)
     on_progress(ScanProgressEvent::DomainStarted {
         domain: Domain::Process,
         step_index: 3,
@@ -140,7 +149,7 @@ where
         return None;
     }
 
-    // 4. Memory & Leak Forensics (enriched with handle/GDI outliers from process scan)
+    // 4. Memory & Leak Forensics
     on_progress(ScanProgressEvent::DomainStarted {
         domain: Domain::Memory,
         step_index: 4,
@@ -174,6 +183,74 @@ where
         return None;
     }
 
+    // 6. Kernel, Driver & Timer Latency
+    on_progress(ScanProgressEvent::DomainStarted {
+        domain: Domain::Kernel,
+        step_index: 6,
+        total_steps,
+    });
+    let kernel = kernel::collect(ctx);
+    on_progress(ScanProgressEvent::DomainFinished {
+        domain: Domain::Kernel,
+        step_index: 6,
+        total_steps,
+        duration_ms: kernel.duration_ms,
+    });
+    if ctx.is_cancelled() {
+        return None;
+    }
+
+    // 7. GPU, VRAM & Display Pipeline
+    on_progress(ScanProgressEvent::DomainStarted {
+        domain: Domain::Gpu,
+        step_index: 7,
+        total_steps,
+    });
+    let gpu = gpu::collect(ctx, process.data.as_ref());
+    on_progress(ScanProgressEvent::DomainFinished {
+        domain: Domain::Gpu,
+        step_index: 7,
+        total_steps,
+        duration_ms: gpu.duration_ms,
+    });
+    if ctx.is_cancelled() {
+        return None;
+    }
+
+    // 8. Power, Battery & Modern Standby
+    on_progress(ScanProgressEvent::DomainStarted {
+        domain: Domain::Power,
+        step_index: 8,
+        total_steps,
+    });
+    let power = power::collect(ctx);
+    on_progress(ScanProgressEvent::DomainFinished {
+        domain: Domain::Power,
+        step_index: 8,
+        total_steps,
+        duration_ms: power.duration_ms,
+    });
+    if ctx.is_cancelled() {
+        return None;
+    }
+
+    // 9. Network & OS Reliability
+    on_progress(ScanProgressEvent::DomainStarted {
+        domain: Domain::NetworkReliability,
+        step_index: 9,
+        total_steps,
+    });
+    let network_reliability = network_reliability::collect(ctx, process.data.as_ref());
+    on_progress(ScanProgressEvent::DomainFinished {
+        domain: Domain::NetworkReliability,
+        step_index: 9,
+        total_steps,
+        duration_ms: network_reliability.duration_ms,
+    });
+    if ctx.is_cancelled() {
+        return None;
+    }
+
     Some(TelemetrySnapshot {
         schema_version: SNAPSHOT_SCHEMA_VERSION,
         captured_at: Utc::now(),
@@ -184,6 +261,10 @@ where
         memory,
         process,
         storage,
+        kernel,
+        gpu,
+        power,
+        network_reliability,
     })
 }
 
@@ -202,6 +283,10 @@ where
         memory: ProbeOutcome::unsupported("Win32 collectors require Windows."),
         process: ProbeOutcome::unsupported("Win32 collectors require Windows."),
         storage: ProbeOutcome::unsupported("Win32 collectors require Windows."),
+        kernel: ProbeOutcome::unsupported("Win32 collectors require Windows."),
+        gpu: ProbeOutcome::unsupported("Win32 collectors require Windows."),
+        power: ProbeOutcome::unsupported("Win32 collectors require Windows."),
+        network_reliability: ProbeOutcome::unsupported("Win32 collectors require Windows."),
     })
 }
 
@@ -215,6 +300,8 @@ pub struct LiveSampler {
     disk_read_sec: Option<windows::Win32::System::Performance::PDH_HCOUNTER>,
     disk_write_sec: Option<windows::Win32::System::Performance::PDH_HCOUNTER>,
     disk_queue: Option<windows::Win32::System::Performance::PDH_HCOUNTER>,
+    dpc_time: Option<windows::Win32::System::Performance::PDH_HCOUNTER>,
+    interrupt_time: Option<windows::Win32::System::Performance::PDH_HCOUNTER>,
     start: std::time::Instant,
 }
 
@@ -245,6 +332,13 @@ impl LiveSampler {
             q.add_english_counter(r"\PhysicalDisk(_Total)\Current Disk Queue Length")
                 .ok()
         });
+        let dpc_time = query
+            .as_mut()
+            .and_then(|q| q.add_english_counter(r"\Processor(_Total)\% DPC Time").ok());
+        let interrupt_time = query.as_mut().and_then(|q| {
+            q.add_english_counter(r"\Processor(_Total)\% Interrupt Time")
+                .ok()
+        });
 
         if let Some(q) = query.as_mut() {
             let _ = q.collect();
@@ -258,6 +352,8 @@ impl LiveSampler {
             disk_read_sec,
             disk_write_sec,
             disk_queue,
+            dpc_time,
+            interrupt_time,
             start: std::time::Instant::now(),
         }
     }
@@ -269,6 +365,8 @@ impl LiveSampler {
         let mut disk_read_latency_ms = 0.0;
         let mut disk_write_latency_ms = 0.0;
         let mut disk_queue_length = 0.0;
+        let mut dpc_time_pct = 0.0;
+        let mut interrupt_time_pct = 0.0;
 
         if let Some(q) = self.query.as_mut()
             && q.collect().is_ok()
@@ -291,6 +389,12 @@ impl LiveSampler {
             if let Some(c) = self.disk_queue {
                 disk_queue_length = q.read_f64(c).unwrap_or(0.0).max(0.0);
             }
+            if let Some(c) = self.dpc_time {
+                dpc_time_pct = q.read_f64(c).unwrap_or(0.0).clamp(0.0, 100.0);
+            }
+            if let Some(c) = self.interrupt_time {
+                interrupt_time_pct = q.read_f64(c).unwrap_or(0.0).clamp(0.0, 100.0);
+            }
         }
 
         let memory_load_pct = memory::quick_memory_load_pct();
@@ -304,6 +408,8 @@ impl LiveSampler {
             disk_read_latency_ms,
             disk_write_latency_ms,
             disk_queue_length,
+            dpc_time_pct,
+            interrupt_time_pct,
         }
     }
 }

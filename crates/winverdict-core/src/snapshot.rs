@@ -2,7 +2,7 @@ use crate::{PrivilegeLevel, ProbeStatus};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 2;
 
 /// Envelope tracking execution status and timing of a single domain collector.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71,6 +71,12 @@ impl<T> ProbeOutcome<T> {
     }
 }
 
+impl<T> Default for ProbeOutcome<T> {
+    fn default() -> Self {
+        Self::unsupported("Not collected in this snapshot version.")
+    }
+}
+
 /// Machine hardware & OS baseline identity.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SystemIdentity {
@@ -107,6 +113,14 @@ pub struct TelemetrySnapshot {
     pub memory: ProbeOutcome<MemoryTelemetry>,
     pub process: ProbeOutcome<ProcessTelemetry>,
     pub storage: ProbeOutcome<StorageTelemetry>,
+    #[serde(default)]
+    pub kernel: ProbeOutcome<KernelTelemetry>,
+    #[serde(default)]
+    pub gpu: ProbeOutcome<GpuTelemetry>,
+    #[serde(default)]
+    pub power: ProbeOutcome<PowerTelemetry>,
+    #[serde(default)]
+    pub network_reliability: ProbeOutcome<NetworkReliabilityTelemetry>,
 }
 
 // ---------------------------------------------------------------------------
@@ -337,4 +351,133 @@ pub struct StorageTelemetry {
     pub physical_drives: Vec<PhysicalDriveInfo>,
     pub reclaimable_buckets: Vec<ReclaimableBucket>,
     pub trim_global_disabled: Option<bool>,
+}
+
+// ---------------------------------------------------------------------------
+// Domain 6: Kernel, Driver & Timer Latency
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KernelCrashEvent {
+    pub provider: String,
+    pub event_id: u32,
+    pub timestamp: Option<DateTime<Utc>>,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct KernelTelemetry {
+    pub dpc_time_pct: Option<f64>,
+    pub interrupt_time_pct: Option<f64>,
+    pub dpcs_queued_per_sec: Option<f64>,
+    pub timer_min_res_ms: Option<f64>,
+    pub timer_max_res_ms: Option<f64>,
+    pub timer_current_res_ms: Option<f64>,
+    pub loaded_driver_count: usize,
+    pub whea_error_count_30d: u32,
+    pub unexpected_shutdown_count_30d: u32,
+    pub bugcheck_count_30d: u32,
+    pub minidump_count_30d: u32,
+    pub live_kernel_report_count_30d: u32,
+    pub recent_kernel_events: Vec<KernelCrashEvent>,
+}
+
+// ---------------------------------------------------------------------------
+// Domain 7: GPU, VRAM & Display Pipeline
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GpuAdapterInfo {
+    pub name: String,
+    pub vendor_id: u32,
+    pub dedicated_vram_bytes: u64,
+    pub shared_system_memory_bytes: u64,
+    pub local_usage_bytes: u64,
+    pub local_budget_bytes: u64,
+    pub non_local_usage_bytes: u64,
+    pub non_local_budget_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DisplayModeInfo {
+    pub device_name: String,
+    pub monitor_name: String,
+    pub is_primary: bool,
+    pub width: u32,
+    pub height: u32,
+    pub current_refresh_hz: u32,
+    pub max_supported_refresh_hz: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GpuTelemetry {
+    pub adapters: Vec<GpuAdapterInfo>,
+    pub displays: Vec<DisplayModeInfo>,
+    pub hags_enabled: Option<bool>,
+    pub tdr_reset_count_30d: u32,
+    pub dwm_private_bytes: Option<u64>,
+    pub dwm_working_set_bytes: Option<u64>,
+}
+
+// ---------------------------------------------------------------------------
+// Domain 8: Power, Battery & Modern Standby
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PowerTelemetry {
+    pub active_scheme_name: String,
+    pub active_scheme_guid: String,
+    pub on_ac_power: Option<bool>,
+    pub battery_present: bool,
+    pub battery_percent: Option<u8>,
+    pub battery_name: Option<String>,
+    pub designed_capacity_mwh: Option<u32>,
+    pub full_charged_capacity_mwh: Option<u32>,
+    pub cycle_count: Option<u32>,
+    pub health_pct: Option<f64>,
+    pub is_charging: bool,
+    pub discharge_rate_mw: Option<u32>,
+    pub modern_standby_entries_7d: u32,
+    pub modern_standby_exits_7d: u32,
+    pub recent_wake_sources: Vec<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Domain 9: Network & OS Reliability
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NetworkAdapterInfo {
+    pub alias: String,
+    pub description: String,
+    pub is_up: bool,
+    pub is_wireless: bool,
+    pub link_speed_mbps: u64,
+    pub in_errors: u64,
+    pub in_discards: u64,
+    pub out_errors: u64,
+    pub out_discards: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppReliabilityCluster {
+    pub app_name: String,
+    pub crash_count_14d: u32,
+    pub hang_count_14d: u32,
+    pub latest_timestamp: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct NetworkReliabilityTelemetry {
+    pub adapters: Vec<NetworkAdapterInfo>,
+    pub active_tcp_connections: usize,
+    pub network_bytes_per_sec: Option<f64>,
+    pub disk_error_events_14d: u32,
+    pub app_reliability_clusters: Vec<AppReliabilityCluster>,
+    pub defender_cpu_pct: Option<f64>,
+    pub defender_io_bytes_per_sec: Option<f64>,
+    pub wsl_memory_bytes: Option<u64>,
+    pub wslconfig_exists: bool,
+    pub wslconfig_memory_cap: Option<String>,
+    pub wslconfig_auto_reclaim: Option<String>,
 }

@@ -9,11 +9,16 @@ pub fn show(app: &mut WinVerdictApp, ui: &mut Ui) {
         return;
     };
 
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for (sub, label) in [
             (ForensicsSubTab::BootPersistence, "Boot & Persistence"),
             (ForensicsSubTab::StorageHygiene, "Storage & Hygiene"),
             (ForensicsSubTab::MemoryHardware, "Memory & Hardware"),
+            (ForensicsSubTab::KernelGpuDisplay, "Kernel, GPU & Display"),
+            (
+                ForensicsSubTab::PowerNetworkRel,
+                "Power, Network & Reliability",
+            ),
         ] {
             if ui
                 .selectable_label(app.forensics_tab == sub, RichText::new(label).strong())
@@ -29,6 +34,8 @@ pub fn show(app: &mut WinVerdictApp, ui: &mut Ui) {
         ForensicsSubTab::BootPersistence => show_boot_forensics(&report, ui),
         ForensicsSubTab::StorageHygiene => show_storage_forensics(&report, ui),
         ForensicsSubTab::MemoryHardware => show_memory_forensics(&report, ui),
+        ForensicsSubTab::KernelGpuDisplay => show_kernel_gpu_forensics(&report, ui),
+        ForensicsSubTab::PowerNetworkRel => show_power_network_forensics(&report, ui),
     }
 }
 
@@ -568,4 +575,407 @@ fn show_memory_forensics(report: &AuditReport, ui: &mut Ui) {
                 });
         }
     });
+}
+
+fn show_kernel_gpu_forensics(report: &AuditReport, ui: &mut Ui) {
+    // Kernel & Timer Latency
+    if let Some(k) = &report.snapshot.kernel.data {
+        let dpc_isr = k.dpc_time_pct.unwrap_or(0.0) + k.interrupt_time_pct.unwrap_or(0.0);
+        ui.horizontal_wrapped(|ui| {
+            theme::stat_card(
+                ui,
+                "DPC + Interrupt Time",
+                &format!("{dpc_isr:.2}%"),
+                &format!(
+                    "DPC {:.2}% / ISR {:.2}%",
+                    k.dpc_time_pct.unwrap_or(0.0),
+                    k.interrupt_time_pct.unwrap_or(0.0)
+                ),
+                if dpc_isr > 5.0 {
+                    theme::CORAL
+                } else {
+                    theme::EMERALD
+                },
+            );
+            theme::stat_card(
+                ui,
+                "Global Timer Resolution",
+                &k.timer_current_res_ms
+                    .map(|v| format!("{v:.2} ms"))
+                    .unwrap_or_else(|| "N/A".to_string()),
+                "Default idle ~15.6 ms",
+                if k.timer_current_res_ms.is_some_and(|v| v <= 1.05) {
+                    theme::AMBER
+                } else {
+                    theme::CYAN
+                },
+            );
+            theme::stat_card(
+                ui,
+                "Loaded Kernel Drivers",
+                &format!("{}", k.loaded_driver_count),
+                "Active .sys modules",
+                theme::INDIGO,
+            );
+            let crashes = k.whea_error_count_30d
+                + k.bugcheck_count_30d
+                + k.unexpected_shutdown_count_30d
+                + k.minidump_count_30d;
+            theme::stat_card(
+                ui,
+                "Kernel Incidents (30d)",
+                &format!("{crashes}"),
+                &format!(
+                    "WHEA: {} • BSOD: {} • Dumps: {}",
+                    k.whea_error_count_30d, k.bugcheck_count_30d, k.minidump_count_30d
+                ),
+                if crashes > 0 {
+                    theme::CORAL
+                } else {
+                    theme::EMERALD
+                },
+            );
+        });
+        ui.add_space(10.0);
+    }
+
+    // DXGI GPU Adapters & VRAM
+    if let Some(gpu) = &report.snapshot.gpu.data {
+        theme::card_frame(ui).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("DXGI GPU Adapters & VRAM Budget")
+                        .strong()
+                        .size(14.0),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(hags) = gpu.hags_enabled {
+                        theme::pill_badge(
+                            ui,
+                            if hags {
+                                "HAGS: Enabled"
+                            } else {
+                                "HAGS: Disabled"
+                            },
+                            theme::CYAN,
+                        );
+                    }
+                    theme::pill_badge(
+                        ui,
+                        &format!("TDR Resets (30d): {}", gpu.tdr_reset_count_30d),
+                        if gpu.tdr_reset_count_30d > 0 {
+                            theme::CORAL
+                        } else {
+                            theme::EMERALD
+                        },
+                    );
+                });
+            });
+            ui.add_space(6.0);
+            if gpu.adapters.is_empty() {
+                ui.label("No hardware DXGI adapters reported.");
+            } else {
+                egui::Grid::new("gpu_adapters_grid")
+                    .num_columns(5)
+                    .striped(true)
+                    .spacing([12.0, 5.0])
+                    .show(ui, |ui| {
+                        for h in [
+                            "Adapter",
+                            "Dedicated VRAM",
+                            "VRAM Used / Budget",
+                            "Shared RAM Spillover",
+                            "dwm.exe RAM",
+                        ] {
+                            ui.label(RichText::new(h).strong().color(theme::muted_color(ui)));
+                        }
+                        ui.end_row();
+                        for a in &gpu.adapters {
+                            ui.label(RichText::new(&a.name).strong());
+                            ui.label(
+                                RichText::new(human_bytes(a.dedicated_vram_bytes)).monospace(),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} / {}",
+                                    human_bytes(a.local_usage_bytes),
+                                    human_bytes(a.local_budget_bytes)
+                                ))
+                                .monospace(),
+                            );
+                            ui.label(
+                                RichText::new(human_bytes(a.non_local_usage_bytes)).monospace(),
+                            );
+                            ui.label(
+                                RichText::new(
+                                    gpu.dwm_private_bytes
+                                        .map(human_bytes)
+                                        .unwrap_or_else(|| "—".to_string()),
+                                )
+                                .monospace(),
+                            );
+                            ui.end_row();
+                        }
+                    });
+            }
+        });
+
+        ui.add_space(10.0);
+
+        // Display Refresh Rate Audit Table
+        theme::card_frame(ui).show(ui, |ui| {
+            ui.label(
+                RichText::new("Displays & Refresh Rate Audit")
+                    .strong()
+                    .size(14.0),
+            );
+            ui.add_space(6.0);
+            if gpu.displays.is_empty() {
+                ui.label("No active desktop displays detected.");
+            } else {
+                egui::Grid::new("display_modes_grid")
+                    .num_columns(5)
+                    .striped(true)
+                    .spacing([14.0, 5.0])
+                    .show(ui, |ui| {
+                        for h in [
+                            "Monitor",
+                            "Role",
+                            "Resolution",
+                            "Current Hz",
+                            "Max Supported Hz",
+                        ] {
+                            ui.label(RichText::new(h).strong().color(theme::muted_color(ui)));
+                        }
+                        ui.end_row();
+                        for d in &gpu.displays {
+                            ui.label(RichText::new(&d.monitor_name).strong());
+                            ui.label(if d.is_primary { "Primary" } else { "Secondary" });
+                            ui.label(
+                                RichText::new(format!("{}x{}", d.width, d.height)).monospace(),
+                            );
+                            let mismatch = d.max_supported_refresh_hz
+                                >= d.current_refresh_hz.saturating_add(15);
+                            ui.label(
+                                RichText::new(format!("{} Hz", d.current_refresh_hz))
+                                    .monospace()
+                                    .color(if mismatch {
+                                        theme::AMBER
+                                    } else {
+                                        theme::EMERALD
+                                    }),
+                            );
+                            ui.label(
+                                RichText::new(format!("{} Hz", d.max_supported_refresh_hz))
+                                    .monospace(),
+                            );
+                            ui.end_row();
+                        }
+                    });
+            }
+        });
+    }
+}
+
+fn show_power_network_forensics(report: &AuditReport, ui: &mut Ui) {
+    // Power, Battery & Modern Standby
+    if let Some(pwr) = &report.snapshot.power.data {
+        ui.horizontal_wrapped(|ui| {
+            theme::stat_card(
+                ui,
+                "Active Power Plan",
+                &pwr.active_scheme_name,
+                match pwr.on_ac_power {
+                    Some(true) => "Source: AC Wall Power",
+                    Some(false) => "Source: Battery (DC)",
+                    None => "Source: Unknown",
+                },
+                theme::CYAN,
+            );
+            if pwr.battery_present {
+                theme::stat_card(
+                    ui,
+                    "Battery Health",
+                    &pwr.health_pct
+                        .map(|h| format!("{h:.1}%"))
+                        .unwrap_or_else(|| "N/A".to_string()),
+                    &format!(
+                        "{} / {} mWh (Cycles: {})",
+                        pwr.full_charged_capacity_mwh
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| "?".to_string()),
+                        pwr.designed_capacity_mwh
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| "?".to_string()),
+                        pwr.cycle_count
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| "?".to_string()),
+                    ),
+                    if pwr.health_pct.is_some_and(|h| h < 75.0) {
+                        theme::AMBER
+                    } else {
+                        theme::EMERALD
+                    },
+                );
+                theme::stat_card(
+                    ui,
+                    "Power Draw",
+                    &pwr.discharge_rate_mw
+                        .map(|mw| format!("{:.1} W", mw as f64 / 1000.0))
+                        .unwrap_or_else(|| {
+                            if pwr.is_charging {
+                                "Charging".to_string()
+                            } else {
+                                "AC Idle".to_string()
+                            }
+                        }),
+                    &format!(
+                        "Charge: {}%",
+                        pwr.battery_percent
+                            .map(|p| p.to_string())
+                            .unwrap_or_else(|| "?".to_string())
+                    ),
+                    theme::INDIGO,
+                );
+            }
+            theme::stat_card(
+                ui,
+                "Modern Standby (7d)",
+                &format!("{} exits", pwr.modern_standby_exits_7d),
+                &format!("{} entries (Events 506/507)", pwr.modern_standby_entries_7d),
+                if pwr.battery_present && pwr.modern_standby_exits_7d >= 25 {
+                    theme::AMBER
+                } else {
+                    theme::EMERALD
+                },
+            );
+        });
+        ui.add_space(10.0);
+    }
+
+    // Network Adapters & Reliability
+    if let Some(nr) = &report.snapshot.network_reliability.data {
+        theme::card_frame(ui).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Active Physical Network Adapters")
+                        .strong()
+                        .size(14.0),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    theme::pill_badge(
+                        ui,
+                        &format!("Active IPv4 TCP Sockets: {}", nr.active_tcp_connections),
+                        theme::CYAN,
+                    );
+                });
+            });
+            ui.add_space(6.0);
+            if nr.adapters.is_empty() {
+                ui.label("No active physical Ethernet or Wi-Fi adapters detected.");
+            } else {
+                egui::Grid::new("nic_grid")
+                    .num_columns(5)
+                    .striped(true)
+                    .spacing([12.0, 5.0])
+                    .show(ui, |ui| {
+                        for h in [
+                            "Interface",
+                            "Type",
+                            "Link Speed",
+                            "In/Out Errors",
+                            "Discards",
+                        ] {
+                            ui.label(RichText::new(h).strong().color(theme::muted_color(ui)));
+                        }
+                        ui.end_row();
+                        for nic in &nr.adapters {
+                            ui.label(RichText::new(&nic.alias).strong());
+                            ui.label(if nic.is_wireless { "Wi-Fi" } else { "Ethernet" });
+                            ui.label(
+                                RichText::new(format!("{} Mbps", nic.link_speed_mbps)).monospace(),
+                            );
+                            ui.label(
+                                RichText::new(format!("{} / {}", nic.in_errors, nic.out_errors))
+                                    .monospace(),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} / {}",
+                                    nic.in_discards, nic.out_discards
+                                ))
+                                .monospace(),
+                            );
+                            ui.end_row();
+                        }
+                    });
+            }
+        });
+
+        ui.add_space(10.0);
+
+        // OS Reliability, Crash Storms, Defender & WSL2
+        theme::card_frame(ui).show(ui, |ui| {
+            ui.label(RichText::new("OS Reliability (14d), Defender & WSL2").strong().size(14.0));
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                theme::pill_badge(
+                    ui,
+                    &format!("Disk I/O Errors (14d): {}", nr.disk_error_events_14d),
+                    if nr.disk_error_events_14d > 0 {
+                        theme::CORAL
+                    } else {
+                        theme::EMERALD
+                    },
+                );
+                if let Some(wsl) = nr.wsl_memory_bytes {
+                    theme::pill_badge(
+                        ui,
+                        &format!(
+                            "WSL2 (vmmem): {} (cap: {})",
+                            human_bytes(wsl),
+                            nr.wslconfig_memory_cap.as_deref().unwrap_or("none")
+                        ),
+                        theme::INDIGO,
+                    );
+                }
+                if let Some(def_cpu) = nr.defender_cpu_pct {
+                    theme::pill_badge(
+                        ui,
+                        &format!("Defender MsMpEng CPU: {def_cpu:.1}%"),
+                        if def_cpu >= 12.0 {
+                            theme::AMBER
+                        } else {
+                            theme::MUTED_DARK
+                        },
+                    );
+                }
+            });
+
+            ui.add_space(8.0);
+            if nr.app_reliability_clusters.is_empty() {
+                ui.label(
+                    RichText::new("No application crash or hang events (Event 1000/1002) recorded in the last 14 days.")
+                        .color(theme::EMERALD),
+                );
+            } else {
+                egui::Grid::new("reliability_grid")
+                    .num_columns(3)
+                    .striped(true)
+                    .spacing([16.0, 5.0])
+                    .show(ui, |ui| {
+                        for h in ["Application", "Crashes (Event 1000)", "Hangs (Event 1002)"] {
+                            ui.label(RichText::new(h).strong().color(theme::muted_color(ui)));
+                        }
+                        ui.end_row();
+                        for c in &nr.app_reliability_clusters {
+                            ui.label(RichText::new(&c.app_name).strong());
+                            ui.label(RichText::new(format!("{}", c.crash_count_14d)).monospace());
+                            ui.label(RichText::new(format!("{}", c.hang_count_14d)).monospace());
+                            ui.end_row();
+                        }
+                    });
+            }
+        });
+    }
 }

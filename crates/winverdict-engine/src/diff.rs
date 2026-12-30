@@ -164,6 +164,46 @@ pub fn compare_reports(baseline: &AuditReport, target: &AuditReport) -> Snapshot
         });
     }
 
+    // Kernel DPC + Interrupt overhead delta (v0.2)
+    if let (Some(b), Some(t)) = (
+        baseline.snapshot.kernel.data.as_ref(),
+        target.snapshot.kernel.data.as_ref(),
+    ) {
+        if let (Some(bd), Some(td)) = (b.dpc_time_pct, t.dpc_time_pct) {
+            metric_deltas.push(MetricDelta {
+                label: "Kernel DPC + ISR Overhead".to_string(),
+                unit: "%".to_string(),
+                before: bd + b.interrupt_time_pct.unwrap_or(0.0),
+                after: td + t.interrupt_time_pct.unwrap_or(0.0),
+                lower_is_better: true,
+            });
+        }
+        if let (Some(bt), Some(tt)) = (b.timer_current_res_ms, t.timer_current_res_ms) {
+            metric_deltas.push(MetricDelta {
+                label: "System Timer Resolution".to_string(),
+                unit: "ms".to_string(),
+                before: bt,
+                after: tt,
+                lower_is_better: false,
+            });
+        }
+    }
+
+    // Battery health delta (v0.2)
+    if let (Some(b), Some(t)) = (
+        baseline.snapshot.power.data.as_ref(),
+        target.snapshot.power.data.as_ref(),
+    ) && let (Some(bh), Some(th)) = (b.health_pct, t.health_pct)
+    {
+        metric_deltas.push(MetricDelta {
+            label: "Battery Health".to_string(),
+            unit: "%".to_string(),
+            before: bh,
+            after: th,
+            lower_is_better: false,
+        });
+    }
+
     SnapshotDiff {
         baseline_captured_at: baseline.captured_at,
         target_captured_at: target.captured_at,

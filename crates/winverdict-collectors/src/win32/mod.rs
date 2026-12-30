@@ -1,8 +1,12 @@
+use chrono::{DateTime, Utc};
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
-use windows::Win32::System::EventLog::{EVT_HANDLE, EvtClose};
+use windows::Win32::System::EventLog::{
+    EVT_HANDLE, EvtClose, EvtNext, EvtQuery, EvtQueryChannelPath, EvtQueryReverseDirection,
+    EvtRender, EvtRenderEventXml,
+};
 use windows::Win32::System::Performance::{
     PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PdhAddEnglishCounterW,
     PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterValue, PdhOpenQueryW,
@@ -439,4 +443,159 @@ pub fn collect_system_identity() -> SystemIdentity {
         architecture: std::env::consts::ARCH.to_string(),
         uptime_seconds,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Shared Read-Only Windows Event Log Query & XML Helpers
+// ---------------------------------------------------------------------------
+
+/// Queries up to `max_events` recent XML event payloads from a Windows Event Log channel.
+pub fn query_event_log_xmls(
+    channel: &str,
+    xpath: &str,
+    max_events: usize,
+) -> Result<Vec<String>, u32> {
+    let ch_wide = to_wide(channel);
+    let q_wide = to_wide(xpath);
+
+    let handle = unsafe {
+        EvtQuery(
+            None,
+            PCWSTR(ch_wide.as_ptr()),
+            PCWSTR(q_wide.as_ptr()),
+            EvtQueryChannelPath.0 | EvtQueryReverseDirection.0,
+        )
+    }
+    .map_err(|e| e.code().0 as u32)?;
+    let _guard = OwnedEvtHandle(handle);
+
+    let mut xmls = Vec::new();
+    let batch_size = max_events.clamp(1, 32);
+    let mut raw_events = vec![0isize; batch_size];
+
+    while xmls.len() < max_events {
+        let mut returned = 0u32;
+        let remain = (max_events - xmls.len()).min(batch_size);
+        let ok = unsafe { EvtNext(handle, &mut raw_events[..remain], 2000, 0, &mut returned) };
+        if ok.is_err() || returned == 0 {
+            break;
+        }
+        for &raw in &raw_events[..returned as usize] {
+            let ev = OwnedEvtHandle(EVT_HANDLE(raw));
+            if let Some(xml) = render_event_xml(ev.0) {
+                xmls.push(xml);
+            }
+        }
+    }
+
+    Ok(xmls)
+}
+
+pub fn render_event_xml(event: EVT_HANDLE) -> Option<String> {
+    let mut used = 0u32;
+    let mut prop_count = 0u32;
+    let _ = unsafe {
+        EvtRender(
+            None,
+            event,
+            EvtRenderEventXml.0,
+            0,
+            None,
+            &mut used,
+            &mut prop_count,
+        )
+    };
+    if used == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; (used as usize).div_ceil(2)];
+    let ok = unsafe {
+        EvtRender(
+            None,
+            event,
+            EvtRenderEventXml.0,
+            (buf.len() * 2) as u32,
+            Some(buf.as_mut_ptr() as *mut _),
+            &mut used,
+            &mut prop_count,
+        )
+    };
+    if ok.is_ok() {
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(String::from_utf16_lossy(&buf[..len]))
+    } else {
+        None
+    }
+}
+
+pub fn extract_xml_attr(xml: &str, attr_name: &str) -> Option<String> {
+    let sq = format!("{attr_name}='");
+    let dq = format!("{attr_name}=\"");
+    let (start_idx, quote) = if let Some(i) = xml.find(&sq) {
+        (i + sq.len(), '\'')
+    } else {
+        let i = xml.find(&dq)?;
+        (i + dq.len(), '"')
+    };
+    let rest = &xml[start_idx..];
+    let end = rest.find(quote)?;
+    let val = rest[..end].trim();
+    if val.is_empty() {
+        None
+    } else {
+        Some(val.to_string())
+    }
+}
+
+pub fn extract_xml_tag_text(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = xml.find(&open)? + open.len();
+    let rest = &xml[start..];
+    let end = rest.find(&close)?;
+    let val = rest[..end].trim();
+    if val.is_empty() {
+        None
+    } else {
+        Some(val.to_string())
+    }
+}
+
+pub fn extract_xml_data_by_name(xml: &str, name: &str) -> Option<String> {
+    let sq = format!("Name='{name}'>");
+    let dq = format!("Name=\"{name}\">");
+    let start = xml
+        .find(&sq)
+        .map(|i| i + sq.len())
+        .or_else(|| xml.find(&dq).map(|i| i + dq.len()))?;
+    let rest = &xml[start..];
+    let end = rest.find("</Data>")?;
+    let val = rest[..end].trim();
+    if val.is_empty() {
+        None
+    } else {
+        Some(val.to_string())
+    }
+}
+
+/// Extracts all `<Data>...</Data>` positional values inside `<EventData>`.
+pub fn extract_xml_positional_data(xml: &str) -> Vec<String> {
+    let mut vals = Vec::new();
+    let mut rest = xml;
+    while let Some(pos) = rest.find("<Data>") {
+        let after = &rest[pos + 6..];
+        let Some(end) = after.find("</Data>") else {
+            break;
+        };
+        vals.push(after[..end].trim().to_string());
+        rest = &after[end + 7..];
+    }
+    vals
+}
+
+pub fn extract_xml_time_created(xml: &str) -> Option<DateTime<Utc>> {
+    let ts = extract_xml_attr(xml, "SystemTime")?;
+    DateTime::parse_from_rfc3339(&ts)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
 }

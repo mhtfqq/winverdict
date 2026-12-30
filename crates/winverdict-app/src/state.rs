@@ -26,6 +26,8 @@ pub enum ForensicsSubTab {
     BootPersistence,
     StorageHygiene,
     MemoryHardware,
+    KernelGpuDisplay,
+    PowerNetworkRel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

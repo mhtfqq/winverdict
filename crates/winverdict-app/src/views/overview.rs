@@ -89,6 +89,37 @@ pub fn show(app: &mut WinVerdictApp, ui: &mut Ui) {
                             },
                         );
                     }
+                    if let Some(gpu) = &report.snapshot.gpu.data
+                        && let Some(primary_gpu) = gpu.adapters.first()
+                    {
+                        theme::pill_badge(
+                            ui,
+                            &format!(
+                                "GPU: {} ({})",
+                                primary_gpu.name,
+                                human_bytes(primary_gpu.dedicated_vram_bytes)
+                            ),
+                            theme::CYAN,
+                        );
+                    }
+                    if let Some(pwr) = &report.snapshot.power.data
+                        && pwr.battery_present
+                        && let Some(pct) = pwr.battery_percent
+                    {
+                        let health_txt = pwr
+                            .health_pct
+                            .map(|h| format!(" • {h:.0}% health"))
+                            .unwrap_or_default();
+                        theme::pill_badge(
+                            ui,
+                            &format!("Battery: {pct}%{health_txt}"),
+                            if pwr.health_pct.is_some_and(|h| h < 75.0) {
+                                theme::AMBER
+                            } else {
+                                theme::EMERALD
+                            },
+                        );
+                    }
                 });
 
                 ui.add_space(10.0);
@@ -234,11 +265,9 @@ pub fn show(app: &mut WinVerdictApp, ui: &mut Ui) {
     if actionable.is_empty() {
         theme::card_frame(ui).show(ui, |ui| {
             ui.label(
-                RichText::new(
-                    "No active bottlenecks detected across the evaluated v0.1 Core domains.",
-                )
-                .color(theme::EMERALD)
-                .strong(),
+                RichText::new("No active bottlenecks detected across all 9 diagnostic domains.")
+                    .color(theme::EMERALD)
+                    .strong(),
             );
         });
     } else {
