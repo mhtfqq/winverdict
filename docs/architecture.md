@@ -17,6 +17,7 @@ WinVerdict is structured as five focused crates to maintain a strict boundary be
    - PDH performance queries always use `PdhAddEnglishCounterW` to remain unaffected by localized Windows display languages.
    - The optional tray icon lives in `win32::tray` on its own thread with a hidden window that sleeps in `GetMessageW`.
    - Every collector honors an `Arc<AtomicBool>` cancellation handle and produces a `ProbeOutcome<T>` (`Ok`, `Partial`, `RequiresElevation`, `Unsupported`, `Failed`).
+   - `search/` answers File Search. One thread per fixed drive lists all folders once and then applies `ReadDirectoryChangesW` notifications (`win32/watch.rs`); if notifications are lost, the drive is listed again. The index stores 20 bytes plus the name per entry and is searched in parallel. A stored index answers searches until the new listing is complete.
    - `space.rs` is the scanner of the Storage Analyzer. It lists folders with four threads, rules out most duplicate candidates with three 64 KB samples per file, and hashes the remaining files completely with SHA-256. It is not part of an audit.
 
 3. **`winverdict-engine`**
@@ -54,6 +55,7 @@ All of them are in `%LOCALAPPDATA%\WinVerdict\` and are written atomically.
 | `settings.json` | Language, theme, history retention, tray options |
 | `history\scan-*.json` | One summary per scan: time, scores, boot duration, battery health, reclaimable bytes and rule IDs. No names or paths. |
 | `undo_journal.json` | Previous state of every remediation action |
+| `search_index\*.index` | File and folder names per fixed drive, created when File Search is first opened |
 
 ## Testing Strategy
 

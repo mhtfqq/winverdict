@@ -3,12 +3,16 @@ mod files;
 mod nt;
 pub mod tray;
 mod version;
+mod watch;
 
 pub use event_log::*;
-pub use files::{Sha256, file_identity, is_on_local_drive, local_drives, show_in_explorer};
+pub use files::{
+    Sha256, file_identity, fixed_drives, is_on_local_drive, local_drives, show_in_explorer,
+};
 pub use nt::{SystemProcess, query_code_integrity, query_isolated_user_mode, system_processes};
 pub use tray::{TrayConfig, TrayEvent, TrayIcon};
 pub use version::file_company_name;
+pub use watch::{Change, DirectoryWatcher};
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;

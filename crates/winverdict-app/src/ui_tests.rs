@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winverdict_collectors::LiveTick;
+use winverdict_collectors::search::FileSearch;
 use winverdict_core::i18n::Msg;
 use winverdict_core::{AuditReport, Domain, Finding, FindingKey, Locale, Severity};
 use winverdict_engine::HistoryEntry;
@@ -150,6 +151,7 @@ fn every_view_renders_in_every_language_and_theme() {
         ("forensics-kernel", AppTab::Forensics, Sub::KernelGpuDisplay),
         ("forensics-power", AppTab::Forensics, Sub::PowerNetworkRel),
         ("trends", AppTab::Trends, Sub::BootPersistence),
+        ("search", AppTab::Search, Sub::BootPersistence),
         ("storage", AppTab::Storage, Sub::BootPersistence),
         ("remediate", AppTab::SafeRemediate, Sub::BootPersistence),
         ("compare", AppTab::CompareExport, Sub::BootPersistence),
@@ -185,6 +187,7 @@ fn views_without_a_report_render() {
             AppTab::LiveMonitor,
             AppTab::Forensics,
             AppTab::Trends,
+            AppTab::Search,
             AppTab::Storage,
             AppTab::SafeRemediate,
             AppTab::CompareExport,
@@ -312,6 +315,38 @@ fn a_duplicate_is_found_selected_and_moved_to_the_recycle_bin() {
     click(&mut harness, Msg::ReRollback);
     wait_for_fix(&mut harness);
     assert!(dir.join("one.bin").exists() && dir.join("two.bin").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn typing_finds_files_by_name() {
+    let dir = std::env::temp_dir().join(format!("winverdict-find-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("layout lama")).unwrap();
+    for name in ["Layout.docx", "denah-layout.pdf", "foto.jpg"] {
+        std::fs::write(dir.join(name), vec![0u8; 3000]).unwrap();
+    }
+    for language in Locale::ALL {
+        let mut harness = harness(language, language != Locale::En, [1240.0, 700.0]);
+        harness.state_mut().search.service =
+            Some(FileSearch::start(vec![dir.clone()], None, || {}).unwrap());
+        click(&mut harness, Msg::NavSearch);
+        // The field has the focus as soon as the tab opens.
+        harness.get_by_role(Role::TextInput).type_text("layout");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let complete = |app: &WinVerdictApp| {
+            let results = app.search.results.as_ref();
+            results.is_some_and(|r| r.hits.len() == 3 && r.hits[0].details.is_some())
+        };
+        while !complete(harness.state()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+            harness.state_mut().search.poll();
+            harness.run_steps(1);
+        }
+        assert!(complete(harness.state()));
+        harness.get_by_label("denah-layout.pdf");
+        assert!(harness.query_by_label("foto.jpg").is_none());
+        screenshot(&mut harness, &format!("{}-search-results", language.code()));
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

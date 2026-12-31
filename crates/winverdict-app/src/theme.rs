@@ -272,6 +272,24 @@ pub fn table(ui: &mut Ui, id: &str, headers: &[&str], rows: impl FnOnce(&mut Ui)
     });
 }
 
+/// Draws checkboxes with an outline. The default box disappears on the dark cards.
+pub fn outlined<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope(|ui| {
+        let outline = Stroke::new(1.0, MUTED_DARK);
+        let widgets = &mut ui.visuals_mut().widgets;
+        for state in [
+            &mut widgets.noninteractive,
+            &mut widgets.inactive,
+            &mut widgets.hovered,
+            &mut widgets.active,
+        ] {
+            state.bg_stroke = outline;
+        }
+        content(ui)
+    })
+    .inner
+}
+
 pub fn mono(ui: &mut Ui, text: impl Into<String>) {
     ui.label(RichText::new(text).monospace());
 }

@@ -15,8 +15,10 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 use winverdict_collectors::win32::tray::{TrayConfig, TrayEvent, TrayIcon};
 use winverdict_collectors::{
-    LiveTick, collect_snapshot, is_elevated, relaunch_as_admin, windows_dir,
+    LiveTick, collect_snapshot, fixed_drives, is_elevated, relaunch_as_admin, search::FileSearch,
+    windows_dir,
 };
+use winverdict_core::fsutil::app_data_dir;
 use winverdict_core::{
     AuditReport, CollectionContext, Domain, Locale, Msg, ScanProgressEvent, Severity, SnapshotDiff,
 };
@@ -36,18 +38,20 @@ pub enum AppTab {
     LiveMonitor,
     Forensics,
     Trends,
+    Search,
     Storage,
     SafeRemediate,
     CompareExport,
 }
 
 impl AppTab {
-    const ALL: [(AppTab, Msg); 8] = [
+    const ALL: [(AppTab, Msg); 9] = [
         (AppTab::Overview, Msg::NavOverview),
         (AppTab::Findings, Msg::NavFindings),
         (AppTab::LiveMonitor, Msg::NavLive),
         (AppTab::Forensics, Msg::NavForensics),
         (AppTab::Trends, Msg::NavTrends),
+        (AppTab::Search, Msg::NavSearch),
         (AppTab::Storage, Msg::NavStorage),
         (AppTab::SafeRemediate, Msg::NavRemediate),
         (AppTab::CompareExport, Msg::NavCompare),
@@ -165,6 +169,7 @@ pub struct WinVerdictApp {
     pub snapshot_diff: Option<SnapshotDiff>,
     pub anonymize_export: bool,
 
+    pub search: views::search::SearchState,
     pub storage: StorageAnalyzer,
 
     pub undo_journal: UndoJournal,
@@ -242,6 +247,7 @@ impl WinVerdictApp {
             after: None,
             snapshot_diff: None,
             anonymize_export: true,
+            search: Default::default(),
             storage: StorageAnalyzer::default(),
             undo_journal,
             pending_preview: None,
@@ -495,6 +501,30 @@ impl WinVerdictApp {
             | FixOutcome::RolledBack(Err(err))
             | FixOutcome::RestorePoint(Err(err)) => self.set_toast(err.text(locale), true),
         }
+    }
+
+    // --- File Search -------------------------------------------------------------------------
+
+    /// Starts indexing when the tab is opened for the first time, and pauses updates of the
+    /// results while nobody sees them.
+    fn poll_search(&mut self, ctx: &egui::Context) {
+        let minimized = ctx.input(|i| i.viewport().minimized) == Some(true);
+        let visible = self.active_tab == AppTab::Search && !self.window_hidden && !minimized;
+        if visible && self.search.service.is_none() {
+            let cache = app_data_dir().map(|dir| dir.join("search_index"));
+            let repaint = ctx.clone();
+            match FileSearch::start(fixed_drives(), cache, move || repaint.request_repaint()) {
+                Ok(service) => self.search.service = Some(service),
+                Err(err) => {
+                    self.set_toast(err.to_string(), true);
+                    self.active_tab = AppTab::Overview;
+                }
+            }
+        }
+        if let Some(service) = &self.search.service {
+            service.set_active(visible);
+        }
+        self.search.poll();
     }
 
     // --- Storage Analyzer --------------------------------------------------------------------
@@ -777,6 +807,7 @@ impl eframe::App for WinVerdictApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_scan();
         self.poll_fix();
+        self.poll_search(ctx);
         self.poll_storage(ctx);
         self.poll_tray(ctx);
         self.sync_live_monitor(ctx);
@@ -826,6 +857,7 @@ impl WinVerdictApp {
                         AppTab::LiveMonitor => views::live_monitor::show(self, ui),
                         AppTab::Forensics => views::forensics::show(self, ui),
                         AppTab::Trends => views::trends::show(self, ui),
+                        AppTab::Search => views::search::show(self, ui),
                         AppTab::Storage => views::storage::show(self, ui),
                         AppTab::SafeRemediate => views::remediate::show(self, ui),
                         AppTab::CompareExport => views::compare::show(self, ui),

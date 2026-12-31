@@ -14,6 +14,7 @@ pub mod network_reliability;
 pub mod power;
 #[cfg(windows)]
 pub mod process;
+pub mod search;
 #[cfg(windows)]
 pub mod shell_ext;
 #[cfg(windows)]
@@ -26,7 +27,7 @@ pub mod win32;
 #[cfg(windows)]
 pub use space::scan as scan_space;
 #[cfg(windows)]
-pub use win32::{is_on_local_drive, local_drives, show_in_explorer, windows_dir};
+pub use win32::{fixed_drives, is_on_local_drive, local_drives, show_in_explorer, windows_dir};
 
 use chrono::Utc;
 use winverdict_core::links::is_allowed_settings_uri;
@@ -413,7 +414,9 @@ pub fn release_own_console() {
 pub fn release_own_console() {}
 
 #[cfg(not(windows))]
-pub use unsupported::{is_on_local_drive, local_drives, scan_space, show_in_explorer};
+pub use unsupported::{
+    fixed_drives, is_on_local_drive, local_drives, scan_space, show_in_explorer,
+};
 
 #[cfg(not(windows))]
 mod unsupported {
@@ -421,6 +424,10 @@ mod unsupported {
     use winverdict_core::space::{SpaceProgress, SpaceReport};
 
     pub fn local_drives() -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    pub fn fixed_drives() -> Vec<PathBuf> {
         Vec::new()
     }
 

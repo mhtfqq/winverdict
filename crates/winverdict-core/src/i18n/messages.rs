@@ -205,6 +205,7 @@ message_catalog! {
     NavLive: "Live Monitor", "Monitor Langsung", "มอนิเตอร์สด";
     NavForensics: "System Forensics", "Forensik Sistem", "ข้อมูลเชิงลึกของระบบ";
     NavTrends: "History & Trends", "Riwayat & Tren", "ประวัติและแนวโน้ม";
+    NavSearch: "File Search", "Cari File", "ค้นหาไฟล์";
     NavStorage: "Storage Analyzer", "Analisis Penyimpanan", "วิเคราะห์พื้นที่จัดเก็บ";
     NavRemediate: "Safe Remediator", "Perbaikan Aman", "แก้ไขอย่างปลอดภัย";
     NavCompare: "Compare & Export", "Bandingkan & Ekspor", "เปรียบเทียบและส่งออก";
@@ -444,6 +445,17 @@ message_catalog! {
     TrClear: "Delete History", "Hapus Riwayat", "ลบประวัติ";
     TrClearConfirm: "Delete all recorded scans? This cannot be undone.", "Hapus semua pemindaian tercatat? Tindakan ini tidak dapat dibatalkan.", "ลบบันทึกการสแกนทั้งหมดหรือไม่ การลบนี้ย้อนกลับไม่ได้";
     TrFailed: "The scan history could not be updated: {0}", "Riwayat pemindaian tidak dapat diperbarui: {0}", "อัปเดตประวัติการสแกนไม่สำเร็จ: {0}";
+
+    // --- File Search -----------------------------------------------------------------------
+    FsIntro: "Finds files and folders by name while you type, on all fixed drives of this PC. File contents are not searched.", "Menemukan file dan folder berdasarkan nama saat Anda mengetik, di semua drive tetap PC ini. Isi file tidak dicari.", "ค้นหาไฟล์และโฟลเดอร์ตามชื่อขณะพิมพ์ ในทุกไดรฟ์ถาวรของพีซีเครื่องนี้ โดยไม่ค้นหาในเนื้อหาไฟล์";
+    FsHint: "Type a part of the name, for example: layout, report 2024, *.pdf", "Ketik sebagian nama, misalnya: layout, laporan 2024, *.pdf", "พิมพ์บางส่วนของชื่อ เช่น layout, รายงาน 2024, *.pdf";
+    FsHideSystem: "Hide Windows and application files", "Sembunyikan file Windows dan aplikasi", "ซ่อนไฟล์ของ Windows และแอป";
+    FsFoldersOnly: "Folders only", "Hanya folder", "เฉพาะโฟลเดอร์";
+    FsIndexing: "{0} is being listed ({1} names). You can already search.", "{0} sedang didata ({1} nama). Anda sudah bisa mencari.", "กำลังอ่านรายการของ {0} ({1} ชื่อ) เริ่มค้นหาได้เลย";
+    FsReady: "{0} ready, {1} names", "{0} siap, {1} nama", "{0} พร้อมแล้ว {1} ชื่อ";
+    FsFound: "{0} found in {1} ms", "{0} ditemukan dalam {1} ms", "พบ {0} รายการ ใน {1} มิลลิวินาที";
+    FsLimited: "The best {0} are shown. Type more to narrow the search.", "Menampilkan {0} yang paling cocok. Ketik lebih lengkap untuk mempersempit.", "แสดง {0} รายการที่ตรงที่สุด พิมพ์เพิ่มเพื่อจำกัดผลลัพธ์";
+    FsCopyPath: "Copy path", "Salin path", "คัดลอกพาธ";
 
     // --- Storage Analyzer ------------------------------------------------------------------
     StIntro: "Finds identical files, the largest files and the largest folders. Files you select are moved to the Recycle Bin, never deleted permanently.", "Mencari file yang isinya identik, file terbesar, dan folder terbesar. File yang Anda pilih dipindahkan ke Recycle Bin, tidak pernah dihapus permanen.", "ค้นหาไฟล์ที่เหมือนกัน ไฟล์ที่ใหญ่ที่สุด และโฟลเดอร์ที่ใหญ่ที่สุด ไฟล์ที่คุณเลือกจะถูกย้ายไปถังรีไซเคิล ไม่ลบถาวร";

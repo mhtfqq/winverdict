@@ -376,23 +376,10 @@ fn select_box(app: &mut WinVerdictApp, file: &FileEntry, ui: &mut Ui) {
     }
     let mut checked = app.storage.selected().contains_key(&file.stamp.path);
     let enabled = !app.is_fixing() && (checked || app.storage.can_select(&file.stamp.path));
-    let response = ui
-        .scope(|ui| {
-            // The default box has no outline and disappears on the dark cards.
-            let outline = egui::Stroke::new(1.0, theme::MUTED_DARK);
-            let widgets = &mut ui.visuals_mut().widgets;
-            for state in [
-                &mut widgets.noninteractive,
-                &mut widgets.inactive,
-                &mut widgets.hovered,
-                &mut widgets.active,
-            ] {
-                state.bg_stroke = outline;
-            }
-            ui.add_enabled(enabled, egui::Checkbox::without_text(&mut checked))
-                .on_disabled_hover_text(locale.t(Msg::StLastCopy))
-        })
-        .inner;
+    let response = theme::outlined(ui, |ui| {
+        ui.add_enabled(enabled, egui::Checkbox::without_text(&mut checked))
+            .on_disabled_hover_text(locale.t(Msg::StLastCopy))
+    });
     if response.changed() {
         app.storage.toggle(&file.stamp);
         // The open preview no longer matches the selection.

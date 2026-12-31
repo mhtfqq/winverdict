@@ -20,18 +20,30 @@ use windows::core::PCWSTR;
 const DRIVE_REMOVABLE: u32 = 2;
 const DRIVE_FIXED: u32 = 3;
 
-fn is_local_drive(letter: char) -> bool {
+fn drive_type(letter: char) -> u32 {
     let root = to_wide(&format!("{letter}:\\"));
-    let kind = unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) };
-    matches!(kind, DRIVE_REMOVABLE | DRIVE_FIXED)
+    unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) }
+}
+
+fn is_local_drive(letter: char) -> bool {
+    matches!(drive_type(letter), DRIVE_REMOVABLE | DRIVE_FIXED)
 }
 
 /// Root folders of all fixed and removable drives that are ready.
 pub fn local_drives() -> Vec<PathBuf> {
+    drives(is_local_drive)
+}
+
+/// Like [`local_drives`], but without drives that the user may want to eject.
+pub fn fixed_drives() -> Vec<PathBuf> {
+    drives(|letter| drive_type(letter) == DRIVE_FIXED)
+}
+
+fn drives(accept: impl Fn(char) -> bool) -> Vec<PathBuf> {
     let mask = unsafe { GetLogicalDrives() };
     ('A'..='Z')
         .enumerate()
-        .filter(|(bit, letter)| mask & (1 << bit) != 0 && is_local_drive(*letter))
+        .filter(|(bit, letter)| mask & (1 << bit) != 0 && accept(*letter))
         .map(|(_, letter)| PathBuf::from(format!("{letter}:\\")))
         .filter(|root| root.read_dir().is_ok())
         .collect()

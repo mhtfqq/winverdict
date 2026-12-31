@@ -12,12 +12,12 @@
 6. **Whitelisted Settings Deep-Links:** The "Open Windows Settings" button accepts only exact matches from a fixed list of `ms-settings:` and `windowsdefender:` pages, so a report file from someone else cannot pass its own parameters to a protocol handler.
 7. **Cleanup Limits:** Cleanup accepts only exact matches from a fixed list of cache folders. It never follows junctions or symbolic links, holds a lock on each folder so it cannot be swapped during the run, skips files in use, and keeps files younger than 24 hours in shared temporary folders.
 8. **Storage Analyzer Limits:** Files outside the cache folders can only be deleted if the user selected each one, and only by moving them to the Recycle Bin. Files stay where they are if the drive is not a fixed drive, or if its Recycle Bin is turned off or too full. Windows, Program Files, ProgramData, AppData, `.git` folders and system files are protected, also behind links. A file that changed since the analysis is skipped, and so is a duplicate without an unchanged remaining copy. "Unchanged" means the same size and modification time.
-9. **Local Files Are Untrusted Input:** Loaded reports, settings, history and the Undo Journal are size-limited. A rollback only writes to the startup entry or `.wslconfig` of the current user, or moves an item from the Recycle Bin to an unprotected location on the same drive without overwriting anything, whatever path the journal contains.
+9. **Local Files Are Untrusted Input:** Loaded reports, settings, history, the search index and the Undo Journal are size-limited. A rollback only writes to the startup entry or `.wslconfig` of the current user, or moves an item from the Recycle Bin to an unprotected location on the same drive without overwriting anything, whatever path the journal contains.
 10. **`unsafe` Isolation:** `unsafe` code exists only in `winverdict-collectors` and `winverdict-remediate`. The app crate forbids it at compile time.
 
 ## Local Data
 
-WinVerdict writes only to `%LOCALAPPDATA%\WinVerdict\`: `settings.json`, `undo_journal.json` and `history\` (scan summaries without names or file paths). The Undo Journal contains the paths of files moved to the Recycle Bin. History can be turned off in Settings and deleted on the History & Trends tab.
+WinVerdict writes only to `%LOCALAPPDATA%\WinVerdict\`: `settings.json`, `undo_journal.json`, `history\` (scan summaries without names or file paths) and, once the File Search tab was opened, `search_index\`. The search index contains the names of all files and folders on the fixed drives that your account can list, but no contents. It never leaves the PC and can be deleted while WinVerdict is closed. The Undo Journal contains the paths of files moved to the Recycle Bin. History can be turned off in Settings and deleted on the History & Trends tab.
 
 ## Win32 API Inventory
 
@@ -34,6 +34,7 @@ WinVerdict writes only to `%LOCALAPPDATA%\WinVerdict\`: `settings.json`, `undo_j
 | GPU & Display Pipeline | DXGI (`CreateDXGIFactory1`, `IDXGIAdapter3::QueryVideoMemoryInfo`), GDI (`EnumDisplayDevicesW`, `EnumDisplaySettingsW`), Registry `HwSchMode`, System Event Log (`Display` 4101) | Read-only |
 | Power & Battery | `PowerGetActiveScheme`, `PowerReadFriendlyName`, `GetSystemPowerStatus`, `SetupDiGetClassDevsW` + `IOCTL_BATTERY_QUERY_TAG`/`INFORMATION`/`STATUS`, System Event Log (`Kernel-Power` 506/507, `Power-Troubleshooter`) | Read-only |
 | Network & Reliability | `GetIfTable2`, `FreeMibTable`, `GetExtendedTcpTable`, PDH `\Network Interface(*)\Bytes Total/sec`, Application & System Event Logs (`1000`, `1002`, `7/51/55/153`), `%USERPROFILE%\.wslconfig` | Read-only |
+| File Search | Directory listing, `ReadDirectoryChangesW` (names only), `GetDriveTypeW`, `SHOpenFolderAndSelectItems` (opens Explorer) | Read-only |
 | Storage Analyzer | Directory listing, `GetFileInformationByHandle`, `BCryptHashData` (SHA-256), `GetDriveTypeW`, `SHOpenFolderAndSelectItems` (opens Explorer) | Read-only |
 | Tray Icon (optional) | `Shell_NotifyIconW`, `CreateWindowExW` (hidden window), `TrackPopupMenu` | User interface only |
 | Opt-In Safe Remediator (`winverdict-remediate`) | `RegCreateKeyExW`/`RegSetValueExW` (`HKCU\...\StartupApproved\Run` only), `SHEmptyRecycleBinW`, `IFileOperation::DeleteItem` (Recycle Bin only), `MoveFileExW` (restore), `srclient.dll!SRSetRestorePointW`, allowlisted cache file cleanup, `%USERPROFILE%\.wslconfig` | Opt-in write (after explicit Dry-Run Preview) |

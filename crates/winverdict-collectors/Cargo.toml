@@ -8,6 +8,7 @@ description = "Safe native Win32/PDH/EventLog/IOCTL/COM collectors for WinVerdic
 
 [dependencies]
 chrono.workspace = true
+crossbeam-channel.workspace = true
 rayon.workspace = true
 winverdict-core.workspace = true
 

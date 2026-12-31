@@ -209,15 +209,19 @@ pub fn is_protected_path(path: &Path, system_roots: &[PathBuf]) -> bool {
             _ => None,
         })
         .collect();
-    let Some(top) = names.first() else {
-        return true;
-    };
-    // Names with a dollar sign are reserved by Windows, such as `$Recycle.Bin`.
-    top.starts_with('$')
-        || SYSTEM_FOLDERS.contains(&top.as_str())
+    names.is_empty()
         || names
             .iter()
-            .any(|name| APPLICATION_FOLDERS.contains(&name.as_str()))
+            .enumerate()
+            .any(|(depth, name)| is_system_folder(name, depth == 0))
+}
+
+/// Whether everything in a folder of this name belongs to Windows or an application.
+pub fn is_system_folder(name: &str, at_drive_root: bool) -> bool {
+    let is_in = |list: &[&str]| list.iter().any(|entry| entry.eq_ignore_ascii_case(name));
+    // Names with a dollar sign are reserved by Windows, such as `$Recycle.Bin`.
+    is_in(&APPLICATION_FOLDERS)
+        || at_drive_root && (name.starts_with('$') || is_in(&SYSTEM_FOLDERS))
 }
 
 #[cfg(all(test, windows))]

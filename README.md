@@ -14,6 +14,7 @@ WinVerdict diagnoses real Windows 11 performance bottlenecks directly from nativ
 - **English, Indonesian and Thai:** Switch between `EN`, `ID` and `TH` in the toolbar. The interface, verdicts, recommendations and Markdown/HTML reports are translated; rule IDs and JSON stay language-neutral. Thai uses the fonts that ship with Windows.
 - **History & Trends:** Every scan stores a small local summary. Charts show Health Score, boot duration, battery health and reclaimable storage over time.
 - **From Finding to Fix:** "Preview Safe Fix ->" opens the matching dry run directly from a finding.
+- **File Search:** Finds files and folders by name while you type, from an index in memory that stays current. Works as a Standard User.
 - **Storage Analyzer:** Finds files with identical content, the largest files and the largest folders in a drive or folder you choose. Files you select go to the Recycle Bin after a preview, and at least one copy of every duplicate remains.
 - **Shell Extension Auditor:** Lists third-party context menu and icon overlay DLLs that Explorer loads, including leftovers of uninstalled programs.
 - **Optional Tray Mode:** Off by default. Keeps WinVerdict in the notification area, with optional alerts for hot drives (`>= 70 °C`, needs Administrator mode) and memory thrashing.
