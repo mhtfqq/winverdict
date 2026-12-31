@@ -4,27 +4,36 @@
 
 ## Core Security Guarantees
 
-1. **Read-Only Audits by Default & Strictly Opt-In Safe Remediator (`v0.3`):** Auditing never modifies system state. Optional `Safe`-tier actions in `winverdict-remediate` (vetted cache cleanup, `HKCU` `StartupApproved` toggle, `.wslconfig` memory cap) always require a **Dry-Run Preview** confirmation, record to a persistent **Undo Journal**, and never touch system-wide `HKLM` tweaks, Windows Services, or kernel drivers.
+1. **Read-Only Audits by Default & Strictly Opt-In Safe Remediator:** Auditing never modifies system state. Optional `Safe`-tier actions in `winverdict-remediate` (vetted cache cleanup, `HKCU` `StartupApproved` toggle, `.wslconfig` memory cap, System Restore Point) always require a **Dry-Run Preview** confirmation, record to a persistent **Undo Journal**, and never touch system-wide `HKLM` tweaks, Windows Services, or kernel drivers.
 2. **100% Offline Execution:** No HTTP client or networking library is included in the dependency tree. WinVerdict sends zero telemetry and opens zero outbound connections.
-3. **Standard User by Default:** WinVerdict ships with an `asInvoker` manifest and runs without UAC elevation. Administrator elevation is strictly opt-in when the user clicks **"Relaunch as Administrator"** for deeper hardware IOCTLs and protected process metrics.
+3. **Standard User by Default:** WinVerdict ships with an `asInvoker` manifest and runs without UAC elevation. Administrator elevation is strictly opt-in when the user clicks **"Relaunch as Admin"** for deeper hardware IOCTLs and protected process metrics.
 4. **No Shell / PowerShell Subprocesses:** WinVerdict never invokes `powershell.exe`, `cmd.exe`, or `wmic.exe`.
-5. **Privacy Redaction on Export:** Exporting JSON, Markdown, or HTML reports includes an **"Anonymize username & computer name"** option to scrub personal paths before sharing publicly.
-6. **Whitelisted Settings Deep-Links:** The "Open Windows Setting" action strictly accepts only `ms-settings:` and `windowsdefender:` URIs.
+5. **Privacy Redaction on Export:** JSON, Markdown and HTML exports can remove the user name, computer name, profile folder names (including 8.3 short names) and account SIDs, in any letter case. The **Copy Summary** button always redacts them. Collected text that may contain other private data, such as window titles or documents, is never read. Review a report before publishing it: names of installed programs remain visible.
+6. **Whitelisted Settings Deep-Links:** The "Open Windows Settings" button accepts only exact matches from a fixed list of `ms-settings:` and `windowsdefender:` pages, so a report file from someone else cannot pass its own parameters to a protocol handler.
+7. **Cleanup Limits:** Cleanup accepts only exact matches from a fixed list of cache folders. It never follows junctions or symbolic links, holds a lock on each folder so it cannot be swapped during the run, skips files in use, and keeps files younger than 24 hours in shared temporary folders.
+8. **Local Files Are Untrusted Input:** Loaded reports, settings, history and the Undo Journal are size-limited. A rollback only writes to the startup entry or `.wslconfig` of the current user, whatever path the journal contains.
+9. **`unsafe` Isolation:** `unsafe` code exists only in `winverdict-collectors` and `winverdict-remediate`. The app crate forbids it at compile time.
 
-## Win32 API Inventory (v0.2 — All 9 Domains)
+## Local Data
+
+WinVerdict writes only to `%LOCALAPPDATA%\WinVerdict\`: `settings.json`, `undo_journal.json` and `history\` (scan summaries without names or file paths). History can be turned off in Settings and deleted on the History & Trends tab.
+
+## Win32 API Inventory
 
 | Subsystem | Win32 APIs Used | Access Mode |
 | :--- | :--- | :--- |
 | Privilege & Identity | `OpenProcessToken`, `GetTokenInformation(TokenElevation)`, `GetTickCount64` | Read-only |
-| Boot & Persistence | `EvtQuery` / `EvtNext` / `EvtRender` (`Diagnostics-Performance/Operational`), `RegOpenKeyExW(KEY_READ)`, `SHGetKnownFolderPath`, `OpenSCManagerW(SC_MANAGER_ENUMERATE_SERVICE)`, `ITaskService` (COM) | Read-only |
+| Boot & Persistence | `EvtQuery` / `EvtNext` / `EvtRender` (`Diagnostics-Performance/Operational`), `RegOpenKeyExW(KEY_READ)`, `SHGetKnownFolderPath`, `OpenSCManagerW(SC_MANAGER_ENUMERATE_SERVICE)`, `EnumServicesStatusExW`, `QueryServiceConfigW`, `ITaskService` (COM) | Read-only |
+| Shell Extensions | `RegEnumKeyExW` / `RegQueryValueExW` (`ContextMenuHandlers`, `ShellIconOverlayIdentifiers`, `CLSID`), `GetFileVersionInfoW`, `VerQueryValueW`; extension DLLs are never loaded | Read-only |
 | CPU & Topology | `GetLogicalProcessorInformationEx`, `CallNtPowerInformation(ProcessorInformation)`, `PdhAddEnglishCounterW` | Read-only |
 | Memory & SMBIOS | `GlobalMemoryStatusEx`, `GetPerformanceInfo`, `GetSystemFirmwareTable('RSMB')`, PDH `\Memory\*` | Read-only |
-| Process & I/O Profiler | `CreateToolhelp32Snapshot`, `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`, `GetProcessTimes`, `GetProcessMemoryInfo`, `GetProcessIoCounters`, `GetProcessHandleCount`, `GetGuiResources`, `GetProcessInformation(ProcessPowerThrottling)` | Read-only |
+| Process & I/O Profiler | `NtQuerySystemInformation(SystemProcessInformation)`, `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`, `QueryFullProcessImageNameW`, `GetGuiResources`, `GetProcessInformation(ProcessPowerThrottling)` | Read-only |
 | Storage & Hygiene | `GetLogicalDrives`, `GetDiskFreeSpaceExW`, `GetVolumeInformationW`, `DeviceIoControl(IOCTL_STORAGE_QUERY_PROPERTY, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS)`, `SHQueryRecycleBinW`, PDH `\PhysicalDisk\*` | Read-only |
 | Kernel & Timer Latency | PDH `\Processor(_Total)\% DPC Time` & `% Interrupt Time`, `ntdll!NtQueryTimerResolution` (read-only query), `EnumDeviceDrivers`, System Event Log (`WHEA-Logger`, `Kernel-Power` 41, `BugCheck` 1001) | Read-only |
 | GPU & Display Pipeline | DXGI (`CreateDXGIFactory1`, `IDXGIAdapter3::QueryVideoMemoryInfo`), GDI (`EnumDisplayDevicesW`, `EnumDisplaySettingsW`), Registry `HwSchMode`, System Event Log (`Display` 4101) | Read-only |
 | Power & Battery | `PowerGetActiveScheme`, `PowerReadFriendlyName`, `GetSystemPowerStatus`, `SetupDiGetClassDevsW` + `IOCTL_BATTERY_QUERY_TAG`/`INFORMATION`/`STATUS`, System Event Log (`Kernel-Power` 506/507, `Power-Troubleshooter`) | Read-only |
 | Network & Reliability | `GetIfTable2`, `FreeMibTable`, `GetExtendedTcpTable`, PDH `\Network Interface(*)\Bytes Total/sec`, Application & System Event Logs (`1000`, `1002`, `7/51/55/153`), `%USERPROFILE%\.wslconfig` | Read-only |
+| Tray Icon (optional) | `Shell_NotifyIconW`, `CreateWindowExW` (hidden window), `TrackPopupMenu` | User interface only |
 | Opt-In Safe Remediator (`winverdict-remediate`) | `RegCreateKeyExW`/`RegSetValueExW` (`HKCU\...\StartupApproved\Run` only), `SHEmptyRecycleBinW`, `srclient.dll!SRSetRestorePointW`, allowlisted cache file cleanup, `%USERPROFILE%\.wslconfig` | Opt-in write (after explicit Dry-Run Preview) |
 
 ## Reporting a Vulnerability

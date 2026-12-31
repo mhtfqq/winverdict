@@ -2,6 +2,38 @@
 
 All notable changes to **WinVerdict** are documented in this file.
 
+## [1.1.0] - 2026-12-31
+
+### Added
+- **English, Indonesian and Thai** interface, verdicts, recommendations and Markdown/HTML reports. Toolbar selector `EN | ID | TH`, CLI option `--lang`. Language and theme are saved in `%LOCALAPPDATA%\WinVerdict\settings.json`.
+- **History & Trends** tab with charts for Health Score, boot duration, battery health and reclaimable storage. Retention is configurable (off, 10, 30 or 90 scans).
+- **Preview Safe Fix ->** on `STOR-005`, `BOOT-003` and the WSL2 variant of `REL-003` opens the Safe Remediator with the matching dry run.
+- **Shell Extension Auditor** with rule `SHELL-001` and a System Forensics table. It only reads the registry and file version data.
+- **Live process table** that refreshes every two seconds and stops when the tab or window is not visible.
+- **Copy Summary** on the Overview copies an anonymized Markdown summary.
+- **Optional tray mode** with opt-in alerts for hot drives and memory thrashing.
+- System Forensics now also lists scheduled tasks, recent kernel events and network throughput.
+
+### Changed
+- Health Score: a Critical finding caps the score at 89, and a scan without any data scores 0 instead of 100.
+- Before/After comparison matches findings by rule variant and affected object, no longer by their title, which contained measured values. Reclaimable storage is compared only across locations that both scans covered.
+- `DryRunPreview`, exporters and `ExportOptions` have a new API. JSON reports from earlier versions can still be loaded.
+- Dry runs, cleanup and rollback no longer block the window.
+- Lower footprint: the window renders with Direct3D 12 on the integrated GPU and reserves less memory (about 190 MB instead of 410 MB private memory on the test laptop). The Vulkan backend, which crashed with an old Intel driver, and the unused link opener are gone.
+- Starting the app from Explorer no longer opens a console window (Windows 11 24H2 and later; closed immediately on older versions).
+
+### Fixed
+- Fewer false positives: `CPU-001` on hybrid CPUs, `CPU-002` at low load, `BOOT-001`/`BOOT-002` with outdated events, `STOR-002` on large drives, `STOR-003` on SSDs, `GPU-001` on integrated graphics, `GPU-002` and `KERN-002` depending on the power source, `NET-001` after long uptimes, and `PROC-*` for kernel and VM processes.
+- `PWR-001` works on every Windows display language, because power plans are recognized by GUID.
+- `KERN-003` separates corrected from uncorrected hardware errors.
+- Buffers that were too small for some systems (event logs, registry values, services, SMBIOS, battery data) now grow as needed.
+- Cleanup no longer follows junctions, keeps files younger than 24 hours in shared temporary folders, and holds a lock against folder swapping.
+- The Undo Journal is written before a change is made. A damaged journal is set aside instead of being overwritten.
+- Anonymization is case-insensitive and also covers 8.3 folder names, account SIDs and all export formats. HTML and Markdown output is escaped.
+- Settings links must match a fixed list exactly.
+- The chosen dark or light theme is applied even if Windows uses the other one.
+- The layout adapts to small windows, and accent colors are readable in the light theme.
+
 ## [1.0.0] - 2026-12-31
 
 ### Added & Polished for Stable Release
