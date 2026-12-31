@@ -17,12 +17,16 @@ pub mod process;
 #[cfg(windows)]
 pub mod shell_ext;
 #[cfg(windows)]
+pub mod space;
+#[cfg(windows)]
 pub mod storage;
 #[cfg(windows)]
 pub mod win32;
 
 #[cfg(windows)]
-pub use win32::windows_dir;
+pub use space::scan as scan_space;
+#[cfg(windows)]
+pub use win32::{is_on_local_drive, local_drives, show_in_explorer, windows_dir};
 
 use chrono::Utc;
 use winverdict_core::links::is_allowed_settings_uri;
@@ -407,6 +411,29 @@ pub fn release_own_console() {
 
 #[cfg(not(windows))]
 pub fn release_own_console() {}
+
+#[cfg(not(windows))]
+pub use unsupported::{is_on_local_drive, local_drives, scan_space, show_in_explorer};
+
+#[cfg(not(windows))]
+mod unsupported {
+    use std::path::{Path, PathBuf};
+    use winverdict_core::space::{SpaceProgress, SpaceReport};
+
+    pub fn local_drives() -> Vec<PathBuf> {
+        Vec::new()
+    }
+
+    pub fn is_on_local_drive(_path: &Path) -> bool {
+        false
+    }
+
+    pub fn show_in_explorer(_path: &Path) {}
+
+    pub fn scan_space(_: &Path, _: u64, _: &SpaceProgress) -> Option<SpaceReport> {
+        None
+    }
+}
 
 #[cfg(not(windows))]
 pub fn windows_dir() -> std::path::PathBuf {
