@@ -148,6 +148,11 @@ message_catalog! {
     FixWslSummary: "Updates `{0}` to cap the WSL2 VM. Unrelated settings are kept, and the previous content is stored in the Undo Journal.", "Memperbarui `{0}` untuk membatasi VM WSL2. Pengaturan lain dipertahankan dan isi sebelumnya disimpan di Jurnal Undo.", "อัปเดต `{0}` เพื่อจำกัดหน่วยความจำของ VM WSL2 โดยคงการตั้งค่าอื่นไว้ และเก็บเนื้อหาเดิมในบันทึกการย้อนกลับ";
     FixWslWarning: "Takes effect after the next WSL2 restart (`wsl --shutdown`).", "Berlaku setelah WSL2 dimulai ulang (`wsl --shutdown`).", "มีผลหลังจากเริ่ม WSL2 ใหม่ครั้งถัดไป (`wsl --shutdown`)";
     FixWslDone: "The .wslconfig file was updated. The previous content is stored in the Undo Journal.", "File .wslconfig diperbarui. Isi sebelumnya tersimpan di Jurnal Undo.", "อัปเดตไฟล์ .wslconfig แล้ว และเก็บเนื้อหาเดิมไว้ในบันทึกการย้อนกลับ";
+    FixFilesTitle: "Move {0} file(s) to the Recycle Bin", "Pindahkan {0} file ke Recycle Bin", "ย้าย {0} ไฟล์ ไปที่ถังรีไซเคิล";
+    FixFilesSummary: "Moves the {0} file(s) listed below ({1}) to the Recycle Bin.", "Memindahkan {0} file di bawah ini ({1}) ke Recycle Bin.", "ย้าย {0} ไฟล์ ตามรายการด้านล่าง ({1}) ไปที่ถังรีไซเคิล";
+    FixFilesWarning: "The space becomes free only when you empty the Recycle Bin. Until then the files can be restored.", "Ruang baru benar-benar bebas setelah Anda mengosongkan Recycle Bin. Sebelum itu, file masih dapat dipulihkan.", "พื้นที่จะว่างจริงเมื่อคุณล้างถังรีไซเคิลเท่านั้น ก่อนหน้านั้นยังกู้คืนไฟล์ได้";
+    FixFilesSkipped: "{0} file(s) are left out because they, or the copy to keep, changed since the analysis.", "{0} file tidak disertakan karena file itu, atau salinan yang harus dipertahankan, berubah sejak analisis.", "ไม่รวม {0} ไฟล์ เพราะไฟล์นั้นหรือสำเนาที่ต้องเก็บไว้ เปลี่ยนไปหลังการวิเคราะห์";
+    FixFilesDone: "Moved {0} file(s) ({1}) to the Recycle Bin, {2} skipped.", "Memindahkan {0} file ({1}) ke Recycle Bin, {2} dilewati.", "ย้าย {0} ไฟล์ ({1}) ไปที่ถังรีไซเคิลแล้ว ข้าม {2} ไฟล์";
     FixRolledBack: "The previous state was restored.", "Status sebelumnya telah dipulihkan.", "กู้คืนสถานะเดิมแล้ว";
     FixRestorePointDone: "Created Windows System Restore Point #{0}.", "Titik Pemulihan Sistem Windows #{0} dibuat.", "สร้างจุดคืนค่าระบบของ Windows #{0} แล้ว";
 
@@ -155,6 +160,14 @@ message_catalog! {
     ErrOutsideAllowlist: "Refusing to clean `{0}`: it is not on the list of vetted cache folders.", "Menolak membersihkan `{0}`: tidak ada dalam daftar folder cache yang disetujui.", "ปฏิเสธการล้าง `{0}` เพราะไม่อยู่ในรายการโฟลเดอร์แคชที่ตรวจสอบแล้ว";
     ErrDirectoryUnavailable: "Folder is missing or cannot be read: {0}", "Folder tidak ada atau tidak dapat dibaca: {0}", "ไม่พบโฟลเดอร์ หรืออ่านไม่ได้: {0}";
     ErrRecycleBin: "Windows could not empty the Recycle Bin: {0}", "Windows tidak dapat mengosongkan Recycle Bin: {0}", "Windows ล้างถังรีไซเคิลไม่ได้: {0}";
+    ErrRecycleProtected: "Refusing to delete `{0}`: it belongs to Windows or to an application.", "Menolak menghapus `{0}`: file ini milik Windows atau aplikasi.", "ปฏิเสธการลบ `{0}` เพราะเป็นไฟล์ของ Windows หรือแอป";
+    ErrRecycleKeepOne: "At least one copy must remain. Clear one selection in the group of `{0}`.", "Minimal satu salinan harus tersisa. Hapus satu centang pada grup `{0}`.", "ต้องเหลืออย่างน้อยหนึ่งสำเนา โปรดยกเลิกการเลือกหนึ่งไฟล์ในกลุ่มของ `{0}`";
+    ErrRecycleTooMany: "Select at most {0} files at a time.", "Pilih maksimal {0} file sekaligus.", "เลือกได้ไม่เกิน {0} ไฟล์ต่อครั้ง";
+    ErrRecycleChanged: "The selected files changed or no longer exist. Analyze the folder again.", "File yang dipilih sudah berubah atau tidak ada lagi. Analisis ulang folder ini.", "ไฟล์ที่เลือกเปลี่ยนไปหรือไม่มีแล้ว โปรดวิเคราะห์โฟลเดอร์ใหม่";
+    ErrRecycleUnavailable: "Nothing was deleted: `{0}` has no usable Recycle Bin, so the files could not be restored.", "Tidak ada yang dihapus: `{0}` tidak memiliki Recycle Bin yang dapat dipakai sehingga file tidak akan bisa dipulihkan.", "ไม่ได้ลบไฟล์ใด เพราะ `{0}` ไม่มีถังรีไซเคิลที่ใช้ได้ จึงจะกู้คืนไฟล์ไม่ได้";
+    ErrRecycleFull: "Nothing was deleted: the files do not fit into the Recycle Bin of {0}. Select fewer files or empty it first.", "Tidak ada yang dihapus: file tidak muat di Recycle Bin {0}. Pilih lebih sedikit file atau kosongkan dulu.", "ไม่ได้ลบไฟล์ใด เพราะถังรีไซเคิลของ {0} มีที่ไม่พอ โปรดเลือกไฟล์ให้น้อยลงหรือล้างถังก่อน";
+    ErrRecycleFailed: "No file could be moved to the Recycle Bin. It may be in use or need Administrator mode: {0}", "Tidak ada file yang dapat dipindahkan ke Recycle Bin. File mungkin sedang dipakai atau memerlukan mode Administrator: {0}", "ย้ายไฟล์ไปที่ถังรีไซเคิลไม่ได้ ไฟล์อาจกำลังใช้งานหรือต้องใช้โหมดผู้ดูแลระบบ: {0}";
+    ErrRecycleRestore: "Not every file could be restored, such as `{0}`. It may have left the Recycle Bin, or its old location is taken.", "Tidak semua file dapat dipulihkan, misalnya `{0}`. File mungkin sudah tidak ada di Recycle Bin, atau lokasi lamanya sudah terisi.", "กู้คืนไฟล์ได้ไม่ครบ เช่น `{0}` ไฟล์อาจไม่อยู่ในถังรีไซเคิลแล้ว หรือมีไฟล์อื่นอยู่ในตำแหน่งเดิม";
     ErrRunEntryMissing: "The startup entry `{0}` no longer exists. Scan again to refresh the list.", "Entri startup `{0}` sudah tidak ada. Pindai ulang untuk memperbarui daftar.", "ไม่มีรายการเริ่มต้น `{0}` แล้ว โปรดสแกนใหม่เพื่ออัปเดตรายการ";
     ErrRegistry: "Registry access failed: {0}", "Akses registry gagal: {0}", "เข้าถึงรีจิสทรีไม่สำเร็จ: {0}";
     ErrWslUnreadable: "The existing .wslconfig cannot be read safely, so it was left unchanged: {0}", ".wslconfig yang ada tidak dapat dibaca dengan aman sehingga tidak diubah: {0}", "อ่าน .wslconfig ที่มีอยู่อย่างปลอดภัยไม่ได้ จึงไม่ได้แก้ไข: {0}";
@@ -192,6 +205,7 @@ message_catalog! {
     NavLive: "Live Monitor", "Monitor Langsung", "มอนิเตอร์สด";
     NavForensics: "System Forensics", "Forensik Sistem", "ข้อมูลเชิงลึกของระบบ";
     NavTrends: "History & Trends", "Riwayat & Tren", "ประวัติและแนวโน้ม";
+    NavStorage: "Storage Analyzer", "Analisis Penyimpanan", "วิเคราะห์พื้นที่จัดเก็บ";
     NavRemediate: "Safe Remediator", "Perbaikan Aman", "แก้ไขอย่างปลอดภัย";
     NavCompare: "Compare & Export", "Bandingkan & Ekspor", "เปรียบเทียบและส่งออก";
     NavFooter: "Read-only audit. Fixes are opt-in.", "Audit hanya-baca. Perbaikan bersifat opsional.", "ตรวจแบบอ่านอย่างเดียว การแก้ไขเป็นทางเลือก";
@@ -430,6 +444,47 @@ message_catalog! {
     TrClear: "Delete History", "Hapus Riwayat", "ลบประวัติ";
     TrClearConfirm: "Delete all recorded scans? This cannot be undone.", "Hapus semua pemindaian tercatat? Tindakan ini tidak dapat dibatalkan.", "ลบบันทึกการสแกนทั้งหมดหรือไม่ การลบนี้ย้อนกลับไม่ได้";
     TrFailed: "The scan history could not be updated: {0}", "Riwayat pemindaian tidak dapat diperbarui: {0}", "อัปเดตประวัติการสแกนไม่สำเร็จ: {0}";
+
+    // --- Storage Analyzer ------------------------------------------------------------------
+    StIntro: "Finds identical files, the largest files and the largest folders. Files you select are moved to the Recycle Bin, never deleted permanently.", "Mencari file yang isinya identik, file terbesar, dan folder terbesar. File yang Anda pilih dipindahkan ke Recycle Bin, tidak pernah dihapus permanen.", "ค้นหาไฟล์ที่เหมือนกัน ไฟล์ที่ใหญ่ที่สุด และโฟลเดอร์ที่ใหญ่ที่สุด ไฟล์ที่คุณเลือกจะถูกย้ายไปถังรีไซเคิล ไม่ลบถาวร";
+    StSource: "What to Analyze", "Yang Dianalisis", "สิ่งที่จะวิเคราะห์";
+    StChooseFolder: "Choose Folder...", "Pilih Folder...", "เลือกโฟลเดอร์...";
+    StMinSize: "List files from:", "Tampilkan file mulai dari:", "แสดงไฟล์ตั้งแต่:";
+    StStart: "Analyze", "Mulai Analisis", "เริ่มวิเคราะห์";
+    StNoFolder: "Choose a drive or folder first.", "Pilih drive atau folder terlebih dahulu.", "เลือกไดรฟ์หรือโฟลเดอร์ก่อน";
+    StNotLocal: "Only folders on a drive of this PC can be analyzed.", "Hanya folder pada drive di PC ini yang dapat dianalisis.", "วิเคราะห์ได้เฉพาะโฟลเดอร์ในไดรฟ์ของพีซีเครื่องนี้";
+    StListing: "Listing files: {0} files, {1}", "Mendata file: {0} file, {1}", "กำลังอ่านรายการไฟล์: {0} ไฟล์ {1}";
+    StSampling: "Checking possible duplicates: {0} of {1} files", "Memeriksa kandidat duplikat: {0} dari {1} file", "กำลังตรวจไฟล์ที่อาจซ้ำ: {0} จาก {1} ไฟล์";
+    StComparing: "Comparing file contents: {0} of {1}", "Membandingkan isi file: {0} dari {1}", "กำลังเปรียบเทียบเนื้อหาไฟล์: {0} จาก {1}";
+    StSummary: "{0}: {1} files, {2}. Extra copies use {3}.", "{0}: {1} file, {2}. Salinan berlebih memakai {3}.", "{0}: {1} ไฟล์ {2} สำเนาส่วนเกินใช้พื้นที่ {3}";
+    StFinished: "Analyzed {0}. Files below {1} only count toward folder sizes.", "Dianalisis {0}. File di bawah {1} hanya dihitung dalam ukuran folder.", "วิเคราะห์เมื่อ {0} ไฟล์ที่เล็กกว่า {1} นับรวมในขนาดโฟลเดอร์เท่านั้น";
+    StUnreadable: "{0} folder(s) could not be read with the current permissions.", "{0} folder tidak dapat dibaca dengan izin saat ini.", "อ่าน {0} โฟลเดอร์ ไม่ได้ด้วยสิทธิ์ปัจจุบัน";
+    StCloudOnly: "{0} file(s) exist only in the cloud and were not opened or counted.", "{0} file hanya ada di cloud sehingga tidak dibuka dan tidak dihitung.", "{0} ไฟล์ มีอยู่บนคลาวด์เท่านั้น จึงไม่ได้เปิดหรือนับรวม";
+    StTabDuplicates: "Duplicate Files ({0})", "File Duplikat ({0})", "ไฟล์ซ้ำ ({0})";
+    StTabFiles: "Largest Files ({0})", "File Terbesar ({0})", "ไฟล์ใหญ่ที่สุด ({0})";
+    StTabFolders: "Largest Folders", "Folder Terbesar", "โฟลเดอร์ใหญ่ที่สุด";
+    StDuplicatesIntro: "Files of the same type and size whose complete content was compared. At least one copy of each group always stays. Windows and application files are not listed.", "File bertipe dan berukuran sama yang seluruh isinya sudah dibandingkan. Minimal satu salinan di tiap grup selalu dipertahankan. File Windows dan aplikasi tidak ditampilkan.", "ไฟล์ชนิดและขนาดเดียวกันที่เปรียบเทียบเนื้อหาทั้งหมดแล้ว แต่ละกลุ่มจะเหลืออย่างน้อยหนึ่งสำเนาเสมอ ไม่แสดงไฟล์ของ Windows และแอป";
+    StDuplicatesNone: "No identical files were found.", "Tidak ditemukan file yang identik.", "ไม่พบไฟล์ที่เหมือนกัน";
+    StFilesNone: "No file reaches the minimum size.", "Tidak ada file yang mencapai ukuran minimum.", "ไม่มีไฟล์ที่ถึงขนาดขั้นต่ำ";
+    StFoldersIntro: "Click a folder to see what is inside. Folders cannot be deleted here.", "Klik folder untuk melihat isinya. Folder tidak dapat dihapus dari sini.", "คลิกโฟลเดอร์เพื่อดูข้างใน ลบโฟลเดอร์จากหน้านี้ไม่ได้";
+    StGroup: "{0} identical files of {1} each, {2} can be freed", "{0} file identik, masing-masing {1}, {2} dapat dibebaskan", "ไฟล์เหมือนกัน {0} ไฟล์ ไฟล์ละ {1} คืนพื้นที่ได้ {2}";
+    StDelete: "Delete", "Hapus", "ลบ";
+    StName: "Name", "Nama", "ชื่อ";
+    StSize: "Size", "Ukuran", "ขนาด";
+    StModified: "Modified", "Diubah", "แก้ไขเมื่อ";
+    StCreated: "Created", "Dibuat", "สร้างเมื่อ";
+    StFolder: "Folder", "Folder", "โฟลเดอร์";
+    StFiles: "Files", "File", "ไฟล์";
+    StShare: "Share", "Porsi", "สัดส่วน";
+    StShow: "Show", "Buka", "เปิด";
+    StShowMore: "Show more ({0} hidden)", "Tampilkan lagi ({0} tersembunyi)", "แสดงเพิ่ม (ซ่อนอยู่ {0})";
+    StOther: "Files in this folder and small subfolders", "File di folder ini dan subfolder kecil", "ไฟล์ในโฟลเดอร์นี้และโฟลเดอร์ย่อยขนาดเล็ก";
+    StProtected: "Protected", "Dilindungi", "ป้องกันไว้";
+    StProtectedHint: "Belongs to Windows or an application and cannot be deleted here.", "Milik Windows atau aplikasi sehingga tidak dapat dihapus dari sini.", "เป็นไฟล์ของ Windows หรือแอป จึงลบจากหน้านี้ไม่ได้";
+    StLastCopy: "At least one copy must remain.", "Minimal satu salinan harus tersisa.", "ต้องเหลืออย่างน้อยหนึ่งสำเนา";
+    StSelected: "{0} file(s) selected, {1}", "{0} file dipilih, {1}", "เลือก {0} ไฟล์ รวม {1}";
+    StPreviewDelete: "Preview Deletion", "Pratinjau Penghapusan", "ดูตัวอย่างการลบ";
+    StClearSelection: "Clear Selection", "Batalkan Pilihan", "ล้างการเลือก";
 
     // --- Safe Remediator -------------------------------------------------------------------
     ReIntro: "Every action starts with a dry-run preview and runs only after you confirm it. Reversible changes can be rolled back below.", "Setiap tindakan diawali pratinjau dry-run dan hanya berjalan setelah Anda konfirmasi. Perubahan yang reversibel dapat dibatalkan di bawah.", "ทุกการดำเนินการเริ่มจากตัวอย่างแบบ dry-run และจะทำงานเมื่อคุณยืนยันเท่านั้น การเปลี่ยนแปลงที่ย้อนกลับได้ สามารถย้อนกลับได้ที่ด้านล่าง";

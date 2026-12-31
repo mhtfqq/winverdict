@@ -7,6 +7,7 @@ pub mod links;
 pub mod paths;
 pub mod report;
 pub mod snapshot;
+pub mod space;
 pub mod traits;
 
 pub use domain::{Domain, PrivilegeLevel, ProbeStatus, Severity};
