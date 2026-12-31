@@ -2,6 +2,15 @@
 
 All notable changes to **WinVerdict** are documented in this file.
 
+## [1.4.0] - 2026-12-31
+
+### Changed
+- **File Search finds words 10 to 40 times faster.** On the test laptop, most words are found among 3.1 million names on two drives in 3 to 10 ms. Version 1.3.0 took 80 to 140 ms on the same day. All names are kept in one lower-case text that is searched with SIMD instructions, and while you type on, only the previous results are searched. Single letters take 30 to 50 ms, because they match millions of names. Patterns without a longer fixed part, such as `*a?b*`, are hardly faster than before.
+- **File Search is ready within seconds after a restart.** Only folders that changed since the last session are listed again, according to the change journal of NTFS. A few minutes after the last session, this took less than one second for an SSD with 2.2 million names and a few seconds for a hard disk. Listing the SSD completely takes 18 to 64 seconds. Administrator mode is not needed. The journal has a limited size: if it does not reach back to the last session, the drive is listed completely as before.
+- If Windows loses change notifications because too many files changed at once, the journal is used as well, instead of listing the whole drive.
+
+The format of the stored index changed, so the first start of File Search after the update lists all drives once more. With 3.1 million names, it takes 120 MB on the drive instead of 100 MB.
+
 ## [1.3.0] - 2026-12-31
 
 ### Added

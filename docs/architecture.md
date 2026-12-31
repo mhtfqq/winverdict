@@ -17,7 +17,10 @@ WinVerdict is structured as five focused crates to maintain a strict boundary be
    - PDH performance queries always use `PdhAddEnglishCounterW` to remain unaffected by localized Windows display languages.
    - The optional tray icon lives in `win32::tray` on its own thread with a hidden window that sleeps in `GetMessageW`.
    - Every collector honors an `Arc<AtomicBool>` cancellation handle and produces a `ProbeOutcome<T>` (`Ok`, `Partial`, `RequiresElevation`, `Unsupported`, `Failed`).
-   - `search/` answers File Search. One thread per fixed drive lists all folders once and then applies `ReadDirectoryChangesW` notifications (`win32/watch.rs`); if notifications are lost, the drive is listed again. The index stores 20 bytes plus the name per entry and is searched in parallel. A stored index answers searches until the new listing is complete.
+   - `search/` answers File Search. One thread per fixed drive lists all folders once and then applies `ReadDirectoryChangesW` notifications (`win32/watch.rs`).
+     - **Searching:** All names are in one lower-case text, separated by NUL characters, plus a bitmap of the upper-case letters. The longest word or the longest fixed part of a pattern is found with the vectorized search of `memchr`, on all cores. Only entries that contain it are checked further. If a query extends the previous one and the index did not change, only the previous results are checked.
+     - **Restarting:** The stored index contains a position in the NTFS change journal and the file ID of every folder. `win32/journal.rs` reads the journal from there with `FSCTL_READ_UNPRIVILEGED_USN_JOURNAL`, which leaves out file names but reports the folder of each change. These folders are listed again and compared, from the top down. The index is stored again after a quarter of the journal was overwritten.
+     - **Fallback:** The drive is listed completely if it has no journal, if the journal does not reach back far enough, or if more than a quarter of the folders changed.
    - `space.rs` is the scanner of the Storage Analyzer. It lists folders with four threads, rules out most duplicate candidates with three 64 KB samples per file, and hashes the remaining files completely with SHA-256. It is not part of an audit.
 
 3. **`winverdict-engine`**
@@ -77,6 +80,7 @@ All of them are in `%LOCALAPPDATA%\WinVerdict\` and are written atomically.
 - **Rule Engine & Diff Tests (`crates/winverdict-engine/tests/engine_tests.rs`):** Deterministic golden snapshot fixtures validating healthy systems, multi-bottleneck degradation, weighted score re-normalization, before/after recovery diffs, and export privacy redaction.
 - **SMBIOS Type 17 Binary Parser Tests (`crates/winverdict-collectors/tests/smbios_tests.rs`):** Validates raw DMTF SMBIOS table decoding and guarantees malformed/truncated tables never panic.
 - **Localization Tests (`winverdict-core/src/i18n`, `winverdict-app/src/fonts.rs`):** Every message and finding has a non-empty text with matching placeholders in all three languages, and every character has a glyph in the configured fonts.
+- **File Search Tests (`winverdict-collectors/src/search`):** Compare the fast search with a check of every name, and the index updated from the change journal with a new listing after hundreds of random changes. Damaged index files and journal records never panic.
 - **Remediation Tests (`crates/winverdict-remediate/tests/remediate_tests.rs`):** Dry runs change nothing, rollbacks restore the exact previous bytes, and stale or tampered inputs are refused.
 - **Recycle Bin Tests (`crates/winverdict-remediate/tests/recycle_tests.rs`, `ui_tests.rs`):** Move small files created by the tests to the real Recycle Bin and restore them, and check that protected, changed, locked and last-copy files stay where they are.
 - **App Tests (`crates/winverdict-app/src`):** Settings persistence, the link from findings to safe fixes, alert hysteresis and layout helpers.

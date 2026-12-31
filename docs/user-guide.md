@@ -1,6 +1,6 @@
 # WinVerdict User Guide
 
-This guide covers WinVerdict 1.3.0. The screenshots show example data.
+This guide covers WinVerdict 1.4.0. The screenshots show example data.
 
 - [Install and start](#install-and-start)
 - [Your first scan](#your-first-scan)
@@ -76,9 +76,9 @@ Type a part of a name. Results appear while you type.
 - Only names are searched, not the contents of files.
 - Fixed drives are included. USB sticks and network drives are not.
 
-**The first time you open the tab**, WinVerdict lists all names once. This took up to about one minute on the test laptop with 3.1 million names. You can search in the meantime, but results are incomplete until each drive is shown as ready. Later sessions start with the stored index and update it in the background.
+**The first time you open the tab**, WinVerdict lists all names once. This took up to about one minute on the test laptop with 3.1 million names. You can search in the meantime, but results are incomplete until each drive is shown as ready. Later sessions start with the stored index and only look at folders that changed since then, which usually takes a few seconds. Windows only remembers a limited number of changes. If there were more since the last session, for example after many hours of heavy use, the drive is listed completely again.
 
-With 3.1 million names, the index uses about 200 MB of memory and 100 MB on the drive.
+With 3.1 million names, the index uses about 200 MB of memory and 120 MB on the drive.
 
 ## Storage Analyzer
 

@@ -1,5 +1,7 @@
 mod event_log;
 mod files;
+mod journal;
+mod listing;
 mod nt;
 pub mod tray;
 mod version;
@@ -9,6 +11,8 @@ pub use event_log::*;
 pub use files::{
     Sha256, file_identity, fixed_drives, is_on_local_drive, local_drives, show_in_explorer,
 };
+pub use journal::{ChangeJournal, JournalState};
+pub use listing::{FolderItem, file_id, list_folder};
 pub use nt::{SystemProcess, query_code_integrity, query_isolated_user_mode, system_processes};
 pub use tray::{TrayConfig, TrayEvent, TrayIcon};
 pub use version::file_company_name;

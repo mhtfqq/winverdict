@@ -12,7 +12,7 @@
 
 - **Evidence, not guesses:** 35 deterministic rules in nine domains. Each finding shows the measured value and its threshold, such as boot delays in ms, hard page faults, disk latency or battery wear.
 - **Read-only audits:** A scan never changes Registry keys, services or files.
-- **File Search:** Finds files and folders by name while you type. On the test laptop, a search of 2.2 million names takes less than 0.1 seconds once the drive is listed.
+- **File Search:** Finds files and folders by name while you type. On the test laptop, a word is found among 3.1 million names in about 6 ms once the drives are listed. No Administrator mode or background service is needed.
 - **Storage Analyzer:** Finds files with identical content, the largest files and the largest folders. Files you select go to the Recycle Bin, and one copy of every duplicate remains.
 - **Safe Remediator:** A few low-risk fixes, each with a dry-run preview. Changes to startup apps, `.wslconfig` and moved files can be rolled back. Cache cleanup is permanent.
 - **History and comparison:** Trends over all scans, and an objective before/after comparison of two reports.

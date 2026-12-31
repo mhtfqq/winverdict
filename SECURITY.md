@@ -17,7 +17,7 @@
 
 ## Local Data
 
-WinVerdict writes only to `%LOCALAPPDATA%\WinVerdict\`: `settings.json`, `undo_journal.json`, `history\` (scan summaries without names or file paths) and, once the File Search tab was opened, `search_index\`. The search index contains the names of all files and folders on the fixed drives that your account can list, but no contents. It never leaves the PC and can be deleted while WinVerdict is closed. The Undo Journal contains the paths of files moved to the Recycle Bin. History can be turned off in Settings and deleted on the History & Trends tab.
+WinVerdict writes only to `%LOCALAPPDATA%\WinVerdict\`: `settings.json`, `undo_journal.json`, `history\` (scan summaries without names or file paths) and, once the File Search tab was opened, `search_index\`. The search index contains the names of all files and folders on the fixed drives that your account can list, the file IDs of the folders, and a position in the change journal of the drive, but no file contents. It never leaves the PC and can be deleted while WinVerdict is closed. The Undo Journal contains the paths of files moved to the Recycle Bin. History can be turned off in Settings and deleted on the History & Trends tab.
 
 ## Win32 API Inventory
 
@@ -34,7 +34,7 @@ WinVerdict writes only to `%LOCALAPPDATA%\WinVerdict\`: `settings.json`, `undo_j
 | GPU & Display Pipeline | DXGI (`CreateDXGIFactory1`, `IDXGIAdapter3::QueryVideoMemoryInfo`), GDI (`EnumDisplayDevicesW`, `EnumDisplaySettingsW`), Registry `HwSchMode`, System Event Log (`Display` 4101) | Read-only |
 | Power & Battery | `PowerGetActiveScheme`, `PowerReadFriendlyName`, `GetSystemPowerStatus`, `SetupDiGetClassDevsW` + `IOCTL_BATTERY_QUERY_TAG`/`INFORMATION`/`STATUS`, System Event Log (`Kernel-Power` 506/507, `Power-Troubleshooter`) | Read-only |
 | Network & Reliability | `GetIfTable2`, `FreeMibTable`, `GetExtendedTcpTable`, PDH `\Network Interface(*)\Bytes Total/sec`, Application & System Event Logs (`1000`, `1002`, `7/51/55/153`), `%USERPROFILE%\.wslconfig` | Read-only |
-| File Search | Directory listing, `ReadDirectoryChangesW` (names only), `GetDriveTypeW`, `SHOpenFolderAndSelectItems` (opens Explorer) | Read-only |
+| File Search | `GetFileInformationByHandleEx` (directory listing), `ReadDirectoryChangesW` (names only), `DeviceIoControl(FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_UNPRIVILEGED_USN_JOURNAL)`, `GetDriveTypeW`, `SHOpenFolderAndSelectItems` (opens Explorer) | Read-only |
 | Storage Analyzer | Directory listing, `GetFileInformationByHandle`, `BCryptHashData` (SHA-256), `GetDriveTypeW`, `SHOpenFolderAndSelectItems` (opens Explorer) | Read-only |
 | Tray Icon (optional) | `Shell_NotifyIconW`, `CreateWindowExW` (hidden window), `TrackPopupMenu` | User interface only |
 | Opt-In Safe Remediator (`winverdict-remediate`) | `RegCreateKeyExW`/`RegSetValueExW` (`HKCU\...\StartupApproved\Run` only), `SHEmptyRecycleBinW`, `IFileOperation::DeleteItem` (Recycle Bin only), `MoveFileExW` (restore), `srclient.dll!SRSetRestorePointW`, allowlisted cache file cleanup, `%USERPROFILE%\.wslconfig` | Opt-in write (after explicit Dry-Run Preview) |
