@@ -1,5 +1,5 @@
 use crate::win32::{
-    OwnedHandle, extract_xml_data_by_name, from_wide_slice, query_event_log_xmls, to_wide,
+    AlignedBuf, OwnedHandle, extract_xml_data_by_name, from_wide_slice, query_event_log_xmls,
 };
 use std::time::Instant;
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
@@ -7,7 +7,7 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     SP_DEVICE_INTERFACE_DETAIL_DATA_W, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces,
     SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
 };
-use windows::Win32::Foundation::{HLOCAL, LocalFree};
+use windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_SHARE_READ, FILE_SHARE_WRITE,
     OPEN_EXISTING,
@@ -24,6 +24,11 @@ use winverdict_core::{CollectionContext, PowerTelemetry, PrivilegeLevel, ProbeOu
 
 /// Standard Microsoft `GUID_DEVICE_BATTERY` (`{72631e54-78a4-11d0-bcf7-00aa00b7b32a}`).
 const GUID_DEVICE_BATTERY: GUID = GUID::from_u128(0x72631e54_78a4_11d0_bcf7_00aa00b7b32a);
+/// Batclass.h capability and sentinel values.
+const BATTERY_SYSTEM_BATTERY: u32 = 0x8000_0000;
+const BATTERY_CAPACITY_RELATIVE: u32 = 0x4000_0000;
+const BATTERY_UNKNOWN_CAPACITY: u32 = 0xFFFF_FFFF;
+const MAX_BATTERIES: u32 = 8;
 const SEVEN_DAYS_MS: u64 = 7 * 24 * 3600 * 1000;
 
 struct OwnedDevInfo(HDEVINFO);
@@ -75,14 +80,14 @@ pub fn collect(ctx: &CollectionContext) -> ProbeOutcome<PowerTelemetry> {
         let q506 = format!(
             "*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=506 and TimeCreated[timediff(@SystemTime) <= {SEVEN_DAYS_MS}]]]"
         );
-        if let Ok(xmls) = query_event_log_xmls("System", &q506, 100) {
+        if let Ok(xmls) = query_event_log_xmls("System", &q506, 500) {
             telemetry.modern_standby_entries_7d = xmls.len() as u32;
         }
 
         let q507 = format!(
             "*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=507 and TimeCreated[timediff(@SystemTime) <= {SEVEN_DAYS_MS}]]]"
         );
-        if let Ok(xmls) = query_event_log_xmls("System", &q507, 100) {
+        if let Ok(xmls) = query_event_log_xmls("System", &q507, 500) {
             telemetry.modern_standby_exits_7d = xmls.len() as u32;
         }
 
@@ -170,6 +175,42 @@ fn query_active_power_scheme() -> Option<(String, String)> {
     Some((guid_str, name))
 }
 
+/// Readings of one battery pack.
+#[derive(Debug, Default, Clone, PartialEq)]
+struct BatteryPack {
+    name: Option<String>,
+    /// Capacities in mWh; `None` if the firmware only reports relative units.
+    designed_mwh: Option<u32>,
+    full_mwh: Option<u32>,
+    /// Full charge to design capacity in percent; meaningful for relative units too.
+    health_pct: Option<f64>,
+    cycles: Option<u32>,
+    charging: bool,
+    discharge_mw: Option<u32>,
+}
+
+/// Merges all system batteries, since several business laptops carry two packs.
+fn merge_batteries(packs: &[BatteryPack], out: &mut PowerTelemetry) {
+    let sum = |get: fn(&BatteryPack) -> Option<u32>| -> Option<u32> {
+        packs
+            .iter()
+            .filter_map(get)
+            .reduce(|a, b| a.saturating_add(b))
+    };
+    let names: Vec<&str> = packs.iter().filter_map(|p| p.name.as_deref()).collect();
+    out.battery_name = (!names.is_empty()).then(|| names.join(" + "));
+    out.designed_capacity_mwh = sum(|p| p.designed_mwh);
+    out.full_charged_capacity_mwh = sum(|p| p.full_mwh);
+    out.discharge_rate_mw = sum(|p| p.discharge_mw);
+    out.cycle_count = packs.iter().filter_map(|p| p.cycles).max();
+    // The weakest pack limits the runtime, and averaging would hide a worn one.
+    out.health_pct = packs
+        .iter()
+        .filter_map(|p| p.health_pct)
+        .min_by(f64::total_cmp);
+    out.is_charging = packs.iter().any(|p| p.charging);
+}
+
 fn query_battery_hardware(out: &mut PowerTelemetry) {
     let Ok(hdev) = (unsafe {
         SetupDiGetClassDevsW(
@@ -181,56 +222,81 @@ fn query_battery_hardware(out: &mut PowerTelemetry) {
     }) else {
         return;
     };
-    let _dev_guard = OwnedDevInfo(hdev);
+    let dev_guard = OwnedDevInfo(hdev);
 
-    let mut did = SP_DEVICE_INTERFACE_DATA {
-        cbSize: std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
-        ..Default::default()
-    };
-
-    if unsafe { SetupDiEnumDeviceInterfaces(hdev, None, &GUID_DEVICE_BATTERY, 0, &mut did) }
+    let mut packs = Vec::new();
+    for index in 0..MAX_BATTERIES {
+        let mut did = SP_DEVICE_INTERFACE_DATA {
+            cbSize: std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
+            ..Default::default()
+        };
+        if unsafe {
+            SetupDiEnumDeviceInterfaces(dev_guard.0, None, &GUID_DEVICE_BATTERY, index, &mut did)
+        }
         .is_err()
-    {
-        return;
+        {
+            break;
+        }
+        if let Some(path) = query_interface_path(dev_guard.0, &did)
+            && let Some(pack) = query_battery_pack(&path)
+        {
+            packs.push(pack);
+        }
     }
+    merge_batteries(&packs, out);
+}
 
+fn query_interface_path(hdev: HDEVINFO, did: &SP_DEVICE_INTERFACE_DATA) -> Option<Vec<u16>> {
     let mut required = 0u32;
     let _ =
-        unsafe { SetupDiGetDeviceInterfaceDetailW(hdev, &did, None, 0, Some(&mut required), None) };
+        unsafe { SetupDiGetDeviceInterfaceDetailW(hdev, did, None, 0, Some(&mut required), None) };
     if required < std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32 {
-        return;
+        return None;
     }
 
-    let mut detail_buf = vec![0u8; required as usize];
-    let detail_ptr = detail_buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
+    let mut buf = AlignedBuf::new(required as usize);
+    let detail = buf.as_mut_ptr::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>();
     unsafe {
-        (*detail_ptr).cbSize = std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
+        (*detail).cbSize = std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
+        SetupDiGetDeviceInterfaceDetailW(hdev, did, Some(detail), required, None, None)
     }
-    if unsafe {
-        SetupDiGetDeviceInterfaceDetailW(hdev, &did, Some(detail_ptr), required, None, None)
-    }
-    .is_err()
-    {
-        return;
-    }
+    .ok()?;
 
-    // Read NUL-terminated DevicePath UTF-16 string right after the 4-byte cbSize header
-    let path_bytes = &detail_buf[4..];
-    let path_wide: Vec<u16> = path_bytes
+    // The NUL-terminated DevicePath follows the 4-byte cbSize header.
+    let wide: Vec<u16> = buf.bytes()[4..]
         .as_chunks::<2>()
         .0
         .iter()
         .map(|c| u16::from_le_bytes(*c))
+        .take_while(|&c| c != 0)
+        .chain([0])
         .collect();
-    let dev_path = from_wide_slice(&path_wide);
-    if dev_path.is_empty() {
-        return;
-    }
+    (wide.len() > 1).then_some(wide)
+}
 
-    let wide_path = to_wide(&dev_path);
-    let Ok(handle) = (unsafe {
+/// Sends a buffered IOCTL with plain-data input and output. Returns the bytes written.
+fn battery_ioctl<I, O>(handle: HANDLE, code: u32, input: &I, output: &mut O) -> Option<u32> {
+    let mut returned = 0u32;
+    unsafe {
+        DeviceIoControl(
+            handle,
+            code,
+            Some((input as *const I).cast()),
+            std::mem::size_of::<I>() as u32,
+            Some((output as *mut O).cast()),
+            std::mem::size_of::<O>() as u32,
+            Some(&mut returned),
+            None,
+        )
+    }
+    .ok()?;
+    Some(returned)
+}
+
+fn query_battery_pack(device_path: &[u16]) -> Option<BatteryPack> {
+    let handle = unsafe {
         CreateFileW(
-            PCWSTR(wide_path.as_ptr()),
+            PCWSTR(device_path.as_ptr()),
             FILE_GENERIC_READ.0,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             None,
@@ -238,125 +304,105 @@ fn query_battery_hardware(out: &mut PowerTelemetry) {
             FILE_ATTRIBUTE_NORMAL,
             None,
         )
-    }) else {
-        return;
-    };
-    let _hguard = OwnedHandle(handle);
+    }
+    .ok()?;
+    let guard = OwnedHandle(handle);
 
-    let wait_timeout = 0u32;
     let mut tag = 0u32;
-    let mut returned = 0u32;
-    if unsafe {
-        DeviceIoControl(
-            handle,
-            IOCTL_BATTERY_QUERY_TAG,
-            Some((&wait_timeout as *const u32) as *const _),
-            std::mem::size_of::<u32>() as u32,
-            Some((&mut tag as *mut u32) as *mut _),
-            std::mem::size_of::<u32>() as u32,
-            Some(&mut returned),
-            None,
-        )
-    }
-    .is_err()
-        || tag == 0
-    {
-        return;
+    battery_ioctl(guard.0, IOCTL_BATTERY_QUERY_TAG, &0u32, &mut tag)?;
+    if tag == 0 {
+        return None;
     }
 
-    // Battery Information (Designed Capacity, Full Charged Capacity, Cycle Count)
-    let bqi = BATTERY_QUERY_INFORMATION {
+    let mut query = BATTERY_QUERY_INFORMATION {
         BatteryTag: tag,
         InformationLevel: BatteryInformation,
         AtRate: 0,
     };
-    let mut bi = BATTERY_INFORMATION::default();
-    if unsafe {
-        DeviceIoControl(
-            handle,
-            IOCTL_BATTERY_QUERY_INFORMATION,
-            Some((&bqi as *const BATTERY_QUERY_INFORMATION) as *const _),
-            std::mem::size_of::<BATTERY_QUERY_INFORMATION>() as u32,
-            Some((&mut bi as *mut BATTERY_INFORMATION) as *mut _),
-            std::mem::size_of::<BATTERY_INFORMATION>() as u32,
-            Some(&mut returned),
-            None,
-        )
+    let mut info = BATTERY_INFORMATION::default();
+    battery_ioctl(guard.0, IOCTL_BATTERY_QUERY_INFORMATION, &query, &mut info)?;
+    // Skip UPS units and peripheral batteries, which do not power the system.
+    if info.Capabilities & BATTERY_SYSTEM_BATTERY == 0 {
+        return None;
     }
-    .is_ok()
-    {
-        if bi.DesignedCapacity > 0 {
-            out.designed_capacity_mwh = Some(bi.DesignedCapacity);
-        }
-        if bi.FullChargedCapacity > 0 {
-            out.full_charged_capacity_mwh = Some(bi.FullChargedCapacity);
-        }
-        if bi.CycleCount > 0 {
-            out.cycle_count = Some(bi.CycleCount);
-        }
-        if bi.DesignedCapacity > 0 && bi.FullChargedCapacity > 0 {
-            out.health_pct = Some(
-                ((bi.FullChargedCapacity as f64 / bi.DesignedCapacity as f64) * 100.0)
-                    .clamp(0.0, 120.0),
-            );
-        }
+    let relative = info.Capabilities & BATTERY_CAPACITY_RELATIVE != 0;
+    let known =
+        |capacity: u32| (capacity > 0 && capacity != BATTERY_UNKNOWN_CAPACITY).then_some(capacity);
+    let designed = known(info.DesignedCapacity);
+    let full = known(info.FullChargedCapacity);
+
+    let mut pack = BatteryPack {
+        designed_mwh: designed.filter(|_| !relative),
+        full_mwh: full.filter(|_| !relative),
+        health_pct: designed
+            .zip(full)
+            .map(|(d, f)| (f as f64 / d as f64 * 100.0).clamp(0.0, 100.0)),
+        cycles: (info.CycleCount > 0).then_some(info.CycleCount),
+        ..Default::default()
+    };
+
+    query.InformationLevel = BatteryDeviceName;
+    let mut name = [0u16; 128];
+    if battery_ioctl(guard.0, IOCTL_BATTERY_QUERY_INFORMATION, &query, &mut name).is_some() {
+        pack.name = Some(from_wide_slice(&name).trim().to_string()).filter(|n| !n.is_empty());
     }
 
-    // Friendly Battery Device Name
-    let bqi_name = BATTERY_QUERY_INFORMATION {
+    let wait = BATTERY_WAIT_STATUS {
         BatteryTag: tag,
-        InformationLevel: BatteryDeviceName,
-        AtRate: 0,
+        ..Default::default()
     };
-    let mut name_buf = [0u16; 128];
-    if unsafe {
-        DeviceIoControl(
-            handle,
-            IOCTL_BATTERY_QUERY_INFORMATION,
-            Some((&bqi_name as *const BATTERY_QUERY_INFORMATION) as *const _),
-            std::mem::size_of::<BATTERY_QUERY_INFORMATION>() as u32,
-            Some(name_buf.as_mut_ptr() as *mut _),
-            (name_buf.len() * 2) as u32,
-            Some(&mut returned),
-            None,
-        )
-    }
-    .is_ok()
-    {
-        let n = from_wide_slice(&name_buf);
-        if !n.is_empty() {
-            out.battery_name = Some(n);
+    let mut status = BATTERY_STATUS::default();
+    if battery_ioctl(guard.0, IOCTL_BATTERY_QUERY_STATUS, &wait, &mut status).is_some() {
+        pack.charging = status.PowerState & BATTERY_CHARGING != 0;
+        // BATTERY_UNKNOWN_RATE is 0x80000000. Relative packs report the rate in mA, not mW.
+        if status.PowerState & BATTERY_DISCHARGING != 0
+            && status.Rate != i32::MIN
+            && status.Rate != 0
+            && !relative
+        {
+            pack.discharge_mw = Some(status.Rate.unsigned_abs());
         }
     }
+    Some(pack)
+}
 
-    // Live Battery Status (Charging / Discharging rate in mW)
-    let bws = BATTERY_WAIT_STATUS {
-        BatteryTag: tag,
-        Timeout: 0,
-        PowerState: 0,
-        LowCapacity: 0,
-        HighCapacity: 0,
-    };
-    let mut bs = BATTERY_STATUS::default();
-    if unsafe {
-        DeviceIoControl(
-            handle,
-            IOCTL_BATTERY_QUERY_STATUS,
-            Some((&bws as *const BATTERY_WAIT_STATUS) as *const _),
-            std::mem::size_of::<BATTERY_WAIT_STATUS>() as u32,
-            Some((&mut bs as *mut BATTERY_STATUS) as *mut _),
-            std::mem::size_of::<BATTERY_STATUS>() as u32,
-            Some(&mut returned),
-            None,
-        )
-    }
-    .is_ok()
-    {
-        out.is_charging = (bs.PowerState & BATTERY_CHARGING) != 0;
-        let discharging = (bs.PowerState & BATTERY_DISCHARGING) != 0;
-        // BATTERY_UNKNOWN_RATE = 0x80000000 (-2147483648 as i32)
-        if discharging && bs.Rate != i32::MIN && bs.Rate != 0 {
-            out.discharge_rate_mw = Some(bs.Rate.unsigned_abs());
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merges_two_packs_and_reports_the_weakest() {
+        let packs = [
+            BatteryPack {
+                name: Some("INT".into()),
+                designed_mwh: Some(24_000),
+                full_mwh: Some(12_000),
+                health_pct: Some(50.0),
+                cycles: Some(400),
+                charging: false,
+                discharge_mw: Some(5_000),
+            },
+            BatteryPack {
+                name: Some("EXT".into()),
+                designed_mwh: Some(48_000),
+                full_mwh: Some(48_000),
+                health_pct: Some(100.0),
+                cycles: Some(20),
+                charging: true,
+                discharge_mw: None,
+            },
+        ];
+        let mut out = PowerTelemetry::default();
+        merge_batteries(&packs, &mut out);
+        assert_eq!(out.battery_name.as_deref(), Some("INT + EXT"));
+        assert_eq!(out.designed_capacity_mwh, Some(72_000));
+        assert_eq!(out.health_pct, Some(50.0));
+        assert_eq!(out.cycle_count, Some(400));
+        assert_eq!(out.discharge_rate_mw, Some(5_000));
+        assert!(out.is_charging);
+
+        let mut none = PowerTelemetry::default();
+        merge_batteries(&[], &mut none);
+        assert_eq!(none.health_pct, None);
     }
 }

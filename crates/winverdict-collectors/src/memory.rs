@@ -223,51 +223,14 @@ pub fn parse_smbios_table_bytes(raw: &[u8]) -> (Option<usize>, Vec<MemoryDimmInf
                 let mem_type_code = formatted[0x12];
                 let memory_type = decode_memory_type(mem_type_code).to_string();
 
-                let mut rated_speed = if struct_len >= 0x17 {
-                    let v = u16::from_le_bytes([formatted[0x15], formatted[0x16]]) as u32;
-                    if v > 0 && v != 0xFFFF { Some(v) } else { None }
-                } else {
-                    None
-                };
+                let rated_speed = smbios_speed(formatted, 0x15, 0x54);
+                let configured_speed = smbios_speed(formatted, 0x20, 0x58);
 
                 let manufacturer = if struct_len >= 0x18 {
                     get_str(formatted[0x17])
                 } else {
                     String::new()
                 };
-
-                let mut configured_speed = if struct_len >= 0x22 {
-                    let v = u16::from_le_bytes([formatted[0x20], formatted[0x21]]) as u32;
-                    if v > 0 && v != 0xFFFF { Some(v) } else { None }
-                } else {
-                    None
-                };
-
-                // SMBIOS 3.2+ extended speed fields for > 65535 MT/s (rare, safe check)
-                if struct_len >= 0x5C {
-                    if rated_speed == Some(0xFFFF) {
-                        let ext = u32::from_le_bytes([
-                            formatted[0x54],
-                            formatted[0x55],
-                            formatted[0x56],
-                            formatted[0x57],
-                        ]);
-                        if ext > 0 {
-                            rated_speed = Some(ext);
-                        }
-                    }
-                    if configured_speed == Some(0xFFFF) {
-                        let ext = u32::from_le_bytes([
-                            formatted[0x58],
-                            formatted[0x59],
-                            formatted[0x5A],
-                            formatted[0x5B],
-                        ]);
-                        if ext > 0 {
-                            configured_speed = Some(ext);
-                        }
-                    }
-                }
 
                 dimms.push(MemoryDimmInfo {
                     device_locator: if device_locator.is_empty() {
@@ -300,6 +263,24 @@ pub fn parse_smbios_table_bytes(raw: &[u8]) -> (Option<usize>, Vec<MemoryDimmInf
         },
         dimms,
     )
+}
+
+/// Reads a 16-bit speed field in MT/s. `0` means unknown and `0xFFFF` refers to the 32-bit
+/// extended field introduced with SMBIOS 3.3.
+fn smbios_speed(formatted: &[u8], at: usize, extended_at: usize) -> Option<u32> {
+    let raw = u16::from_le_bytes(formatted.get(at..at + 2)?.try_into().ok()?);
+    let speed = match raw {
+        0xFFFF => {
+            u32::from_le_bytes(
+                formatted
+                    .get(extended_at..extended_at + 4)?
+                    .try_into()
+                    .ok()?,
+            ) & 0x7FFF_FFFF
+        }
+        value => value.into(),
+    };
+    (speed > 0).then_some(speed)
 }
 
 fn decode_memory_type(code: u8) -> &'static str {

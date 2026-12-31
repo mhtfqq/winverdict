@@ -1,5 +1,7 @@
 use crate::win32::{
-    OwnedEvtHandle, OwnedScHandle, enum_reg_string_values, from_pwstr, read_reg_binary, to_wide,
+    AlignedBuf, OwnedScHandle, enum_reg_string_values, extract_xml_data_by_name,
+    extract_xml_data_u64, extract_xml_time_created, from_pwstr, query_event_log_xmls,
+    read_reg_binary,
 };
 use chrono::{DateTime, Utc};
 use std::path::PathBuf;
@@ -7,10 +9,6 @@ use std::time::Instant;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
     CoUninitialize,
-};
-use windows::Win32::System::EventLog::{
-    EVT_HANDLE, EvtNext, EvtQuery, EvtQueryChannelPath, EvtQueryReverseDirection, EvtRender,
-    EvtRenderEventXml,
 };
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 use windows::Win32::System::Services::{
@@ -31,6 +29,8 @@ use winverdict_core::{
     BootDegradationEvent, BootTelemetry, CollectionContext, PrivilegeLevel, ProbeOutcome,
     ScheduledTaskEntry, ServiceEntry, StartupItem, StartupSource,
 };
+
+const THIRTY_DAYS_MS: u64 = 30 * 24 * 3600 * 1000;
 
 pub fn collect(ctx: &CollectionContext) -> ProbeOutcome<BootTelemetry> {
     let start = Instant::now();
@@ -65,6 +65,9 @@ pub fn collect(ctx: &CollectionContext) -> ProbeOutcome<BootTelemetry> {
         Err(msg) => notes.push(msg),
     }
 
+    // 5. Explorer Shell Extensions (Context Menu Handlers & Icon Overlays)
+    telemetry.shell_extensions = crate::shell_ext::collect();
+
     let elapsed = start.elapsed().as_millis() as u64;
     if notes.is_empty() {
         ProbeOutcome::ok(telemetry, elapsed, PrivilegeLevel::Standard)
@@ -87,163 +90,45 @@ type BootEventsResult = (
 );
 
 fn query_boot_events() -> Result<BootEventsResult, String> {
-    let channel = to_wide("Microsoft-Windows-Diagnostics-Performance/Operational");
+    const CHANNEL: &str = "Microsoft-Windows-Diagnostics-Performance/Operational";
 
-    // Query latest Event ID 100 (Boot Performance Summary)
-    let q100 = to_wide("*[System[(EventID=100)]]");
-    let mut last_total = None;
-    let mut last_main = None;
-    let mut last_post = None;
-    let mut last_time = None;
+    // Latest Event ID 100 (Boot Performance Summary)
+    let summaries = query_event_log_xmls(CHANNEL, "*[System[(EventID=100)]]", 1).map_err(|_| {
+        "Could not query Diagnostics-Performance Event Log (run as Administrator if restricted)."
+            .to_string()
+    })?;
+    let summary = summaries.first().map_or("", String::as_str);
 
-    let h100 = unsafe {
-        EvtQuery(
-            None,
-            PCWSTR(channel.as_ptr()),
-            PCWSTR(q100.as_ptr()),
-            EvtQueryChannelPath.0 | EvtQueryReverseDirection.0,
-        )
-    };
+    // Event ID 101 (App Boot Degradation). Old records describe software that may be long gone.
+    let recent = format!(
+        "*[System[EventID=101 and TimeCreated[timediff(@SystemTime) <= {THIRTY_DAYS_MS}]]]"
+    );
+    let mut degradations: Vec<BootDegradationEvent> = query_event_log_xmls(CHANNEL, &recent, 40)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|xml| {
+            let degradation_ms = extract_xml_data_u64(xml, "DegradationTime").unwrap_or(0);
+            (degradation_ms > 0).then(|| BootDegradationEvent {
+                name: extract_xml_data_by_name(xml, "FriendlyName")
+                    .or_else(|| extract_xml_data_by_name(xml, "Name"))
+                    .unwrap_or_else(|| "Unknown Application".to_string()),
+                path: extract_xml_data_by_name(xml, "Path")
+                    .or_else(|| extract_xml_data_by_name(xml, "FilePath")),
+                total_time_ms: extract_xml_data_u64(xml, "TotalTime").unwrap_or(0),
+                degradation_ms,
+                timestamp: extract_xml_time_created(xml),
+            })
+        })
+        .collect();
+    degradations.sort_by_key(|e| std::cmp::Reverse(e.degradation_ms));
 
-    match h100 {
-        Ok(handle) => {
-            let _guard = OwnedEvtHandle(handle);
-            let mut events = [0isize; 1];
-            let mut returned = 0u32;
-            let ok = unsafe { EvtNext(handle, &mut events, 2000, 0, &mut returned) };
-            if ok.is_ok() && returned > 0 {
-                let ev = OwnedEvtHandle(EVT_HANDLE(events[0]));
-                if let Some(xml) = render_event_xml(ev.0) {
-                    last_total = extract_xml_data_u64(&xml, "BootTime");
-                    last_main = extract_xml_data_u64(&xml, "MainPathBootTime");
-                    last_post = extract_xml_data_u64(&xml, "BootPostBootTime");
-                    last_time = extract_xml_time_created(&xml);
-                }
-            }
-        }
-        Err(_) => {
-            return Err(
-                "Could not query Diagnostics-Performance Event Log (run as Administrator if restricted)."
-                    .to_string(),
-            );
-        }
-    }
-
-    // Query up to 15 most recent Event ID 101 records (App Boot Degradation)
-    let q101 = to_wide("*[System[(EventID=101)]]");
-    let mut degradations = Vec::new();
-    if let Ok(handle) = unsafe {
-        EvtQuery(
-            None,
-            PCWSTR(channel.as_ptr()),
-            PCWSTR(q101.as_ptr()),
-            EvtQueryChannelPath.0 | EvtQueryReverseDirection.0,
-        )
-    } {
-        let _guard = OwnedEvtHandle(handle);
-        let mut events = [0isize; 15];
-        let mut returned = 0u32;
-        if unsafe { EvtNext(handle, &mut events, 2000, 0, &mut returned) }.is_ok() {
-            for &raw in &events[..returned as usize] {
-                let ev = OwnedEvtHandle(EVT_HANDLE(raw));
-                if let Some(xml) = render_event_xml(ev.0) {
-                    let name = extract_xml_data_str(&xml, "FriendlyName")
-                        .or_else(|| extract_xml_data_str(&xml, "Name"))
-                        .unwrap_or_else(|| "Unknown Application".to_string());
-                    let path = extract_xml_data_str(&xml, "FilePath");
-                    let total_time_ms = extract_xml_data_u64(&xml, "TotalTime").unwrap_or(0);
-                    let degradation_ms = extract_xml_data_u64(&xml, "DegradationTime").unwrap_or(0);
-                    let timestamp = extract_xml_time_created(&xml);
-                    if degradation_ms > 0 {
-                        degradations.push(BootDegradationEvent {
-                            name,
-                            path,
-                            total_time_ms,
-                            degradation_ms,
-                            timestamp,
-                        });
-                    }
-                }
-            }
-        }
-    }
-
-    degradations.sort_by_key(|a| std::cmp::Reverse(a.degradation_ms));
-    Ok((last_total, last_main, last_post, last_time, degradations))
-}
-
-fn render_event_xml(event: EVT_HANDLE) -> Option<String> {
-    let mut used = 0u32;
-    let mut prop_count = 0u32;
-    let _ = unsafe {
-        EvtRender(
-            None,
-            event,
-            EvtRenderEventXml.0,
-            0,
-            None,
-            &mut used,
-            &mut prop_count,
-        )
-    };
-    if used == 0 {
-        return None;
-    }
-    let mut buf = vec![0u16; (used as usize).div_ceil(2)];
-    let ok = unsafe {
-        EvtRender(
-            None,
-            event,
-            EvtRenderEventXml.0,
-            (buf.len() * 2) as u32,
-            Some(buf.as_mut_ptr() as *mut _),
-            &mut used,
-            &mut prop_count,
-        )
-    };
-    if ok.is_ok() {
-        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        Some(String::from_utf16_lossy(&buf[..len]))
-    } else {
-        None
-    }
-}
-
-fn extract_xml_data_str(xml: &str, name: &str) -> Option<String> {
-    let needle = format!("Name='{name}'>");
-    let needle_dq = format!("Name=\"{name}\">");
-    let start_idx = xml
-        .find(&needle)
-        .map(|i| i + needle.len())
-        .or_else(|| xml.find(&needle_dq).map(|i| i + needle_dq.len()))?;
-    let rest = &xml[start_idx..];
-    let end_idx = rest.find("</Data>")?;
-    let val = rest[..end_idx].trim();
-    if val.is_empty() {
-        None
-    } else {
-        Some(val.to_string())
-    }
-}
-
-fn extract_xml_data_u64(xml: &str, name: &str) -> Option<u64> {
-    extract_xml_data_str(xml, name)?.parse::<u64>().ok()
-}
-
-fn extract_xml_time_created(xml: &str) -> Option<DateTime<Utc>> {
-    let needle = "SystemTime='";
-    let needle_dq = "SystemTime=\"";
-    let (start_idx, quote) = if let Some(i) = xml.find(needle) {
-        (i + needle.len(), '\'')
-    } else {
-        let i = xml.find(needle_dq)?;
-        (i + needle_dq.len(), '"')
-    };
-    let rest = &xml[start_idx..];
-    let end_idx = rest.find(quote)?;
-    DateTime::parse_from_rfc3339(&rest[..end_idx])
-        .ok()
-        .map(|dt| dt.with_timezone(&Utc))
+    Ok((
+        extract_xml_data_u64(summary, "BootTime"),
+        extract_xml_data_u64(summary, "MainPathBootTime"),
+        extract_xml_data_u64(summary, "BootPostBootTime"),
+        extract_xml_time_created(summary),
+        degradations,
+    ))
 }
 
 fn is_startup_approved(
@@ -252,8 +137,8 @@ fn is_startup_approved(
     name: &str,
 ) -> bool {
     match read_reg_binary(root, approved_subkey, name) {
-        // Windows stores a 12-byte StartupApproved flag: first byte 0x02 or 0x06 means enabled.
-        Some(bytes) if !bytes.is_empty() => bytes[0] == 0x02 || bytes[0] == 0x06,
+        // Windows stores a 12-byte StartupApproved record; an odd first byte means disabled.
+        Some(bytes) if !bytes.is_empty() => bytes[0] & 1 == 0,
         _ => true,
     }
 }
@@ -357,50 +242,39 @@ fn collect_third_party_auto_services() -> Vec<ServiceEntry> {
     };
     let _scm_guard = OwnedScHandle(scm);
 
-    let mut bytes_needed = 0u32;
+    // Services can be registered between the sizing and the reading call, so retry with headroom.
+    let mut buf = AlignedBuf::new(256 * 1024);
     let mut count = 0u32;
-    let mut resume = 0u32;
-
-    let _ = unsafe {
-        EnumServicesStatusExW(
-            scm,
-            SC_ENUM_PROCESS_INFO,
-            SERVICE_WIN32,
-            SERVICE_STATE_ALL,
-            None,
-            &mut bytes_needed,
-            &mut count,
-            Some(&mut resume),
-            PCWSTR::null(),
-        )
-    };
-    if bytes_needed == 0 {
-        return results;
+    let mut complete = false;
+    for _ in 0..4 {
+        let mut bytes_needed = 0u32;
+        let mut resume = 0u32;
+        complete = unsafe {
+            EnumServicesStatusExW(
+                scm,
+                SC_ENUM_PROCESS_INFO,
+                SERVICE_WIN32,
+                SERVICE_STATE_ALL,
+                Some(buf.bytes_mut()),
+                &mut bytes_needed,
+                &mut count,
+                Some(&mut resume),
+                PCWSTR::null(),
+            )
+        }
+        .is_ok();
+        if complete || bytes_needed == 0 {
+            break;
+        }
+        // On ERROR_MORE_DATA `bytes_needed` is the size of the entries that did not fit.
+        buf = AlignedBuf::new(buf.len() + bytes_needed as usize + 16 * 1024);
     }
-
-    let mut buf = vec![0u8; bytes_needed as usize];
-    let ok = unsafe {
-        EnumServicesStatusExW(
-            scm,
-            SC_ENUM_PROCESS_INFO,
-            SERVICE_WIN32,
-            SERVICE_STATE_ALL,
-            Some(&mut buf),
-            &mut bytes_needed,
-            &mut count,
-            Some(&mut resume),
-            PCWSTR::null(),
-        )
-    };
-    if ok.is_err() {
+    if !complete {
         return results;
     }
 
     let entries = unsafe {
-        std::slice::from_raw_parts(
-            buf.as_ptr() as *const ENUM_SERVICE_STATUS_PROCESSW,
-            count as usize,
-        )
+        std::slice::from_raw_parts(buf.as_ptr::<ENUM_SERVICE_STATUS_PROCESSW>(), count as usize)
     };
 
     for svc in entries {
@@ -420,8 +294,8 @@ fn collect_third_party_auto_services() -> Vec<ServiceEntry> {
         if cfg_needed == 0 {
             continue;
         }
-        let mut cfg_buf = vec![0u8; cfg_needed as usize];
-        let cfg_ptr = cfg_buf.as_mut_ptr() as *mut QUERY_SERVICE_CONFIGW;
+        let mut cfg_buf = AlignedBuf::new(cfg_needed as usize);
+        let cfg_ptr = cfg_buf.as_mut_ptr::<QUERY_SERVICE_CONFIGW>();
         if unsafe { QueryServiceConfigW(hsvc, Some(cfg_ptr), cfg_needed, &mut cfg_needed) }.is_err()
         {
             continue;
@@ -437,7 +311,8 @@ fn collect_third_party_auto_services() -> Vec<ServiceEntry> {
         let is_windows_core = lower.contains(r"\windows\system32\")
             || lower.contains(r"\windows\syswow64\")
             || lower.contains(r"%systemroot%\system32\")
-            || lower.contains(r"c:\windows\servicing\")
+            || lower.contains(r"\windows\servicing\")
+            || lower.contains(r"\windows\microsoft.net\")
             || lower.contains(r"programdata\microsoft\windows defender\");
 
         if !is_windows_core && !bin_path.is_empty() {

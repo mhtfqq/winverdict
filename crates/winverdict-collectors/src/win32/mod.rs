@@ -1,27 +1,41 @@
-use chrono::{DateTime, Utc};
+mod event_log;
+mod nt;
+pub mod tray;
+mod version;
+
+pub use event_log::*;
+pub use nt::{SystemProcess, query_code_integrity, query_isolated_user_mode, system_processes};
+pub use tray::{TrayConfig, TrayEvent, TrayIcon};
+pub use version::file_company_name;
+
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
-use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE};
-use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
-use windows::Win32::System::EventLog::{
-    EVT_HANDLE, EvtClose, EvtNext, EvtQuery, EvtQueryChannelPath, EvtQueryReverseDirection,
-    EvtRender, EvtRenderEventXml,
+use std::path::PathBuf;
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_MORE_DATA, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE,
 };
+use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+use windows::Win32::System::EventLog::{EVT_HANDLE, EvtClose};
 use windows::Win32::System::Performance::{
-    PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PdhAddEnglishCounterW,
-    PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterValue, PdhOpenQueryW,
+    PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY,
+    PDH_MORE_DATA, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
+    PdhGetFormattedCounterArrayW, PdhGetFormattedCounterValue, PdhOpenQueryW,
 };
 use windows::Win32::System::Registry::{
     HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_BINARY, REG_DWORD, REG_EXPAND_SZ, REG_SZ,
-    REG_VALUE_TYPE, RegCloseKey, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
+    REG_VALUE_TYPE, RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryInfoKeyW,
+    RegQueryValueExW,
 };
 use windows::Win32::System::Services::{CloseServiceHandle, SC_HANDLE};
-use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::System::SystemInformation::{GetSystemWindowsDirectoryW, GetTickCount64};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{PCWSTR, PWSTR};
 use winverdict_core::SystemIdentity;
+
+const MAX_REG_VALUE_BYTES: usize = 1024 * 1024;
 
 /// Converts a Rust string into a NUL-terminated UTF-16 buffer for Win32 `*W` APIs.
 pub fn to_wide(s: &str) -> Vec<u16> {
@@ -52,6 +66,58 @@ pub unsafe fn from_pwstr(ptr: PWSTR) -> String {
         }
         let slice = std::slice::from_raw_parts(ptr.0, len);
         String::from_utf16_lossy(slice)
+    }
+}
+
+/// Zeroed heap buffer aligned for any Win32 structure.
+///
+/// A `Vec<u8>` only guarantees byte alignment, so casting it to a structure is undefined behavior.
+pub struct AlignedBuf {
+    words: Vec<u64>,
+    len: usize,
+}
+
+impl AlignedBuf {
+    pub fn new(len: usize) -> Self {
+        Self {
+            words: vec![0; len.div_ceil(8).max(1)],
+            len,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn as_ptr<T>(&self) -> *const T {
+        self.words.as_ptr().cast()
+    }
+
+    pub fn as_mut_ptr<T>(&mut self) -> *mut T {
+        self.words.as_mut_ptr().cast()
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.words.as_ptr().cast(), self.len) }
+    }
+
+    pub fn bytes_mut(&mut self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.words.as_mut_ptr().cast(), self.len) }
+    }
+}
+
+/// The real Windows directory, independent of the `SystemRoot` environment variable.
+pub fn windows_dir() -> PathBuf {
+    let mut buf = [0u16; 512];
+    let len = unsafe { GetSystemWindowsDirectoryW(Some(&mut buf)) } as usize;
+    if len == 0 || len >= buf.len() {
+        PathBuf::from(r"C:\Windows")
+    } else {
+        PathBuf::from(String::from_utf16_lossy(&buf[..len]))
     }
 }
 
@@ -162,6 +228,47 @@ impl PdhQuery {
             }
         }
         None
+    }
+
+    /// Reads every instance of a wildcard counter as `(instance name, value)`.
+    pub fn read_array(&self, counter: PDH_HCOUNTER) -> Vec<(String, f64)> {
+        let mut size = 0u32;
+        let mut count = 0u32;
+        // Instances can appear between the sizing and the reading call, so retry a few times.
+        for _ in 0..4 {
+            let mut buf = AlignedBuf::new(size as usize);
+            let items = buf.as_mut_ptr::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+            let status = unsafe {
+                PdhGetFormattedCounterArrayW(
+                    counter,
+                    PDH_FMT_DOUBLE,
+                    &mut size,
+                    &mut count,
+                    (size > 0).then_some(items),
+                )
+            };
+            if status == PDH_MORE_DATA {
+                continue;
+            }
+            if status != 0 || size == 0 {
+                return Vec::new();
+            }
+            let items = unsafe {
+                std::slice::from_raw_parts(
+                    buf.as_ptr::<PDH_FMT_COUNTERVALUE_ITEM_W>(),
+                    count as usize,
+                )
+            };
+            return items
+                .iter()
+                .filter(|item| item.FmtValue.CStatus <= 1)
+                .map(|item| unsafe {
+                    (from_pwstr(item.szName), item.FmtValue.Anonymous.doubleValue)
+                })
+                .filter(|(_, value)| value.is_finite())
+                .collect();
+        }
+        Vec::new()
     }
 }
 
@@ -293,19 +400,49 @@ pub fn read_reg_binary(root: HKEY, subkey: &str, value_name: &str) -> Option<Vec
     }
 }
 
+/// Counts and maximum lengths reported by `RegQueryInfoKeyW`.
+#[derive(Default)]
+struct KeyInfo {
+    max_subkey_chars: u32,
+    max_value_name_chars: u32,
+    max_value_bytes: u32,
+}
+
+fn query_key_info(key: &OwnedRegKey) -> KeyInfo {
+    let mut info = KeyInfo::default();
+    let _ = unsafe {
+        RegQueryInfoKeyW(
+            key.0,
+            None,
+            None,
+            None,
+            None,
+            Some(&mut info.max_subkey_chars),
+            None,
+            None,
+            Some(&mut info.max_value_name_chars),
+            Some(&mut info.max_value_bytes),
+            None,
+            None,
+        )
+    };
+    info
+}
+
 /// Enumerates all `REG_SZ` and `REG_EXPAND_SZ` values inside a registry key.
 pub fn enum_reg_string_values(root: HKEY, subkey: &str) -> Vec<(String, String)> {
     let Some(key) = open_reg_key_readonly(root, subkey) else {
         return Vec::new();
     };
+    let info = query_key_info(&key);
+    let mut name_buf = vec![0u16; info.max_value_name_chars.max(255) as usize + 1];
+    let mut data_buf = vec![0u8; info.max_value_bytes.max(4096) as usize + 2];
 
     let mut results = Vec::new();
     let mut index: u32 = 0;
     loop {
-        let mut name_buf = vec![0u16; 512];
         let mut name_len = name_buf.len() as u32;
         let mut val_type: u32 = 0;
-        let mut data_buf = vec![0u8; 4096];
         let mut data_len = data_buf.len() as u32;
 
         let status = unsafe {
@@ -320,24 +457,65 @@ pub fn enum_reg_string_values(root: HKEY, subkey: &str) -> Vec<(String, String)>
                 Some(&mut data_len),
             )
         };
+        if status == ERROR_MORE_DATA && data_buf.len() < MAX_REG_VALUE_BYTES {
+            // A value grew after the sizes were queried. Retry it instead of losing the rest.
+            data_buf.resize(data_buf.len() * 2, 0);
+            name_buf.resize(name_buf.len() * 2, 0);
+            continue;
+        }
+        index += 1;
+        if status == ERROR_MORE_DATA {
+            continue;
+        }
         if status != ERROR_SUCCESS {
             break;
         }
-        index += 1;
 
         if val_type == REG_SZ.0 || val_type == REG_EXPAND_SZ.0 {
             let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
-            let wide_len = (data_len as usize) / 2;
-            let mut wide_data = Vec::with_capacity(wide_len);
-            for chunk in data_buf[..wide_len * 2].as_chunks::<2>().0 {
-                wide_data.push(u16::from_le_bytes([chunk[0], chunk[1]]));
-            }
-            let value = from_wide_slice(&wide_data);
-            results.push((name, value));
+            let wide: Vec<u16> = data_buf[..data_len as usize]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
+                .collect();
+            results.push((name, from_wide_slice(&wide)));
         }
     }
 
     results
+}
+
+/// Enumerates the names of all direct subkeys.
+pub fn enum_reg_subkeys(root: HKEY, subkey: &str) -> Vec<String> {
+    let Some(key) = open_reg_key_readonly(root, subkey) else {
+        return Vec::new();
+    };
+    let mut buf = vec![0u16; query_key_info(&key).max_subkey_chars.max(255) as usize + 1];
+    let mut names = Vec::new();
+    for index in 0.. {
+        let mut len = buf.len() as u32;
+        let status = unsafe {
+            RegEnumKeyExW(
+                key.0,
+                index,
+                Some(PWSTR(buf.as_mut_ptr())),
+                &mut len,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if status == ERROR_MORE_DATA {
+            continue;
+        }
+        if status != ERROR_SUCCESS {
+            break;
+        }
+        names.push(String::from_utf16_lossy(&buf[..len as usize]));
+    }
+    names
 }
 
 // ---------------------------------------------------------------------------
@@ -406,6 +584,19 @@ pub fn shell_open_uri(uri: &str) -> Result<(), String> {
     }
 }
 
+/// Closes the console window that Windows opened only for this process.
+///
+/// The manifest's `consoleAllocationPolicy` avoids that window on Windows 11 24H2 and later; this
+/// covers older versions. A terminal shared with a shell is left alone.
+pub fn release_own_console() {
+    let mut pids = [0u32; 2];
+    unsafe {
+        if GetConsoleProcessList(&mut pids) == 1 {
+            let _ = FreeConsole();
+        }
+    }
+}
+
 pub fn collect_system_identity() -> SystemIdentity {
     let subkey = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
     let build_num = read_reg_string(HKEY_LOCAL_MACHINE, subkey, "CurrentBuildNumber")
@@ -443,159 +634,4 @@ pub fn collect_system_identity() -> SystemIdentity {
         architecture: std::env::consts::ARCH.to_string(),
         uptime_seconds,
     }
-}
-
-// ---------------------------------------------------------------------------
-// Shared Read-Only Windows Event Log Query & XML Helpers
-// ---------------------------------------------------------------------------
-
-/// Queries up to `max_events` recent XML event payloads from a Windows Event Log channel.
-pub fn query_event_log_xmls(
-    channel: &str,
-    xpath: &str,
-    max_events: usize,
-) -> Result<Vec<String>, u32> {
-    let ch_wide = to_wide(channel);
-    let q_wide = to_wide(xpath);
-
-    let handle = unsafe {
-        EvtQuery(
-            None,
-            PCWSTR(ch_wide.as_ptr()),
-            PCWSTR(q_wide.as_ptr()),
-            EvtQueryChannelPath.0 | EvtQueryReverseDirection.0,
-        )
-    }
-    .map_err(|e| e.code().0 as u32)?;
-    let _guard = OwnedEvtHandle(handle);
-
-    let mut xmls = Vec::new();
-    let batch_size = max_events.clamp(1, 32);
-    let mut raw_events = vec![0isize; batch_size];
-
-    while xmls.len() < max_events {
-        let mut returned = 0u32;
-        let remain = (max_events - xmls.len()).min(batch_size);
-        let ok = unsafe { EvtNext(handle, &mut raw_events[..remain], 2000, 0, &mut returned) };
-        if ok.is_err() || returned == 0 {
-            break;
-        }
-        for &raw in &raw_events[..returned as usize] {
-            let ev = OwnedEvtHandle(EVT_HANDLE(raw));
-            if let Some(xml) = render_event_xml(ev.0) {
-                xmls.push(xml);
-            }
-        }
-    }
-
-    Ok(xmls)
-}
-
-pub fn render_event_xml(event: EVT_HANDLE) -> Option<String> {
-    let mut used = 0u32;
-    let mut prop_count = 0u32;
-    let _ = unsafe {
-        EvtRender(
-            None,
-            event,
-            EvtRenderEventXml.0,
-            0,
-            None,
-            &mut used,
-            &mut prop_count,
-        )
-    };
-    if used == 0 {
-        return None;
-    }
-    let mut buf = vec![0u16; (used as usize).div_ceil(2)];
-    let ok = unsafe {
-        EvtRender(
-            None,
-            event,
-            EvtRenderEventXml.0,
-            (buf.len() * 2) as u32,
-            Some(buf.as_mut_ptr() as *mut _),
-            &mut used,
-            &mut prop_count,
-        )
-    };
-    if ok.is_ok() {
-        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        Some(String::from_utf16_lossy(&buf[..len]))
-    } else {
-        None
-    }
-}
-
-pub fn extract_xml_attr(xml: &str, attr_name: &str) -> Option<String> {
-    let sq = format!("{attr_name}='");
-    let dq = format!("{attr_name}=\"");
-    let (start_idx, quote) = if let Some(i) = xml.find(&sq) {
-        (i + sq.len(), '\'')
-    } else {
-        let i = xml.find(&dq)?;
-        (i + dq.len(), '"')
-    };
-    let rest = &xml[start_idx..];
-    let end = rest.find(quote)?;
-    let val = rest[..end].trim();
-    if val.is_empty() {
-        None
-    } else {
-        Some(val.to_string())
-    }
-}
-
-pub fn extract_xml_tag_text(xml: &str, tag: &str) -> Option<String> {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    let start = xml.find(&open)? + open.len();
-    let rest = &xml[start..];
-    let end = rest.find(&close)?;
-    let val = rest[..end].trim();
-    if val.is_empty() {
-        None
-    } else {
-        Some(val.to_string())
-    }
-}
-
-pub fn extract_xml_data_by_name(xml: &str, name: &str) -> Option<String> {
-    let sq = format!("Name='{name}'>");
-    let dq = format!("Name=\"{name}\">");
-    let start = xml
-        .find(&sq)
-        .map(|i| i + sq.len())
-        .or_else(|| xml.find(&dq).map(|i| i + dq.len()))?;
-    let rest = &xml[start..];
-    let end = rest.find("</Data>")?;
-    let val = rest[..end].trim();
-    if val.is_empty() {
-        None
-    } else {
-        Some(val.to_string())
-    }
-}
-
-/// Extracts all `<Data>...</Data>` positional values inside `<EventData>`.
-pub fn extract_xml_positional_data(xml: &str) -> Vec<String> {
-    let mut vals = Vec::new();
-    let mut rest = xml;
-    while let Some(pos) = rest.find("<Data>") {
-        let after = &rest[pos + 6..];
-        let Some(end) = after.find("</Data>") else {
-            break;
-        };
-        vals.push(after[..end].trim().to_string());
-        rest = &after[end + 7..];
-    }
-    vals
-}
-
-pub fn extract_xml_time_created(xml: &str) -> Option<DateTime<Utc>> {
-    let ts = extract_xml_attr(xml, "SystemTime")?;
-    DateTime::parse_from_rfc3339(&ts)
-        .ok()
-        .map(|dt| dt.with_timezone(&Utc))
 }

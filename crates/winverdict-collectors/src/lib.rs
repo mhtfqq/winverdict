@@ -15,11 +15,17 @@ pub mod power;
 #[cfg(windows)]
 pub mod process;
 #[cfg(windows)]
+pub mod shell_ext;
+#[cfg(windows)]
 pub mod storage;
 #[cfg(windows)]
 pub mod win32;
 
+#[cfg(windows)]
+pub use win32::windows_dir;
+
 use chrono::Utc;
+use winverdict_core::links::is_allowed_settings_uri;
 use winverdict_core::{
     CollectionContext, Domain, SNAPSHOT_SCHEMA_VERSION, ScanProgressEvent, TelemetrySnapshot,
 };
@@ -61,10 +67,13 @@ pub fn relaunch_as_admin() -> Result<(), String> {
     Err("Administrator elevation is only supported on Windows.".to_string())
 }
 
-/// Safely opens a whitelisted native Windows Settings URI (`ms-settings:` or `windowsdefender:`).
+/// Opens a Windows Settings page from the fixed list in [`winverdict_core::links`].
+///
+/// Reports can be loaded from files, so a prefix check alone would let a crafted report pass
+/// arbitrary parameters to a protocol handler.
 #[cfg(windows)]
 pub fn open_settings_uri(uri: &str) -> Result<(), String> {
-    if !uri.starts_with("ms-settings:") && !uri.starts_with("windowsdefender:") {
+    if !is_allowed_settings_uri(uri) {
         return Err("Refusing to open non-whitelisted URI.".to_string());
     }
     win32::shell_open_uri(uri)
@@ -75,7 +84,7 @@ pub fn open_settings_uri(_uri: &str) -> Result<(), String> {
     Err("Windows Settings deep-links are only supported on Windows.".to_string())
 }
 
-/// Executes all 9 diagnostic domain collectors (v0.2 full coverage) and streams
+/// Executes all 9 diagnostic domain collectors and streams
 /// real-time progress events back to the caller.
 #[cfg(windows)]
 pub fn collect_snapshot<F>(ctx: &CollectionContext, mut on_progress: F) -> Option<TelemetrySnapshot>
@@ -255,6 +264,7 @@ where
         schema_version: SNAPSHOT_SCHEMA_VERSION,
         captured_at: Utc::now(),
         elevated: ctx.elevated,
+        quick_mode: Some(ctx.quick_mode),
         system,
         boot,
         cpu,
@@ -277,6 +287,7 @@ where
         schema_version: SNAPSHOT_SCHEMA_VERSION,
         captured_at: Utc::now(),
         elevated: false,
+        quick_mode: None,
         system: SystemIdentity::default(),
         boot: ProbeOutcome::unsupported("Win32 collectors require Windows."),
         cpu: ProbeOutcome::unsupported("Win32 collectors require Windows."),
@@ -294,51 +305,33 @@ where
 #[cfg(windows)]
 pub struct LiveSampler {
     query: Option<win32::PdhQuery>,
-    cpu_util: Option<windows::Win32::System::Performance::PDH_HCOUNTER>,
-    cpu_freq: Option<windows::Win32::System::Performance::PDH_HCOUNTER>,
-    page_reads: Option<windows::Win32::System::Performance::PDH_HCOUNTER>,
-    disk_read_sec: Option<windows::Win32::System::Performance::PDH_HCOUNTER>,
-    disk_write_sec: Option<windows::Win32::System::Performance::PDH_HCOUNTER>,
-    disk_queue: Option<windows::Win32::System::Performance::PDH_HCOUNTER>,
-    dpc_time: Option<windows::Win32::System::Performance::PDH_HCOUNTER>,
-    interrupt_time: Option<windows::Win32::System::Performance::PDH_HCOUNTER>,
+    cpu_util: LiveCounter,
+    cpu_freq: LiveCounter,
+    page_reads: LiveCounter,
+    disk_read_sec: LiveCounter,
+    disk_write_sec: LiveCounter,
+    disk_queue: LiveCounter,
+    dpc_time: LiveCounter,
+    interrupt_time: LiveCounter,
     start: std::time::Instant,
 }
+
+#[cfg(windows)]
+type LiveCounter = Option<windows::Win32::System::Performance::PDH_HCOUNTER>;
 
 #[cfg(windows)]
 impl LiveSampler {
     pub fn new() -> Self {
         let mut query = win32::PdhQuery::open().ok();
-        let cpu_util = query.as_mut().and_then(|q| {
-            q.add_english_counter(r"\Processor Information(_Total)\% Processor Utility")
-                .ok()
-        });
-        let cpu_freq = query.as_mut().and_then(|q| {
-            q.add_english_counter(r"\Processor Information(_Total)\% of Maximum Frequency")
-                .ok()
-        });
-        let page_reads = query
-            .as_mut()
-            .and_then(|q| q.add_english_counter(r"\Memory\Page Reads/sec").ok());
-        let disk_read_sec = query.as_mut().and_then(|q| {
-            q.add_english_counter(r"\PhysicalDisk(_Total)\Avg. Disk sec/Read")
-                .ok()
-        });
-        let disk_write_sec = query.as_mut().and_then(|q| {
-            q.add_english_counter(r"\PhysicalDisk(_Total)\Avg. Disk sec/Write")
-                .ok()
-        });
-        let disk_queue = query.as_mut().and_then(|q| {
-            q.add_english_counter(r"\PhysicalDisk(_Total)\Current Disk Queue Length")
-                .ok()
-        });
-        let dpc_time = query
-            .as_mut()
-            .and_then(|q| q.add_english_counter(r"\Processor(_Total)\% DPC Time").ok());
-        let interrupt_time = query.as_mut().and_then(|q| {
-            q.add_english_counter(r"\Processor(_Total)\% Interrupt Time")
-                .ok()
-        });
+        let mut add = |path: &str| query.as_mut()?.add_english_counter(path).ok();
+        let cpu_util = add(r"\Processor Information(_Total)\% Processor Utility");
+        let cpu_freq = add(r"\Processor Information(_Total)\% of Maximum Frequency");
+        let page_reads = add(r"\Memory\Page Reads/sec");
+        let disk_read_sec = add(r"\PhysicalDisk(*)\Avg. Disk sec/Read");
+        let disk_write_sec = add(r"\PhysicalDisk(*)\Avg. Disk sec/Write");
+        let disk_queue = add(r"\PhysicalDisk(_Total)\Current Disk Queue Length");
+        let dpc_time = add(r"\Processor(_Total)\% DPC Time");
+        let interrupt_time = add(r"\Processor(_Total)\% Interrupt Time");
 
         if let Some(q) = query.as_mut() {
             let _ = q.collect();
@@ -359,57 +352,36 @@ impl LiveSampler {
     }
 
     pub fn sample(&mut self) -> LiveTick {
-        let mut cpu_util_pct = 0.0;
-        let mut cpu_freq_pct = 0.0;
-        let mut hard_page_faults_per_sec = 0.0;
-        let mut disk_read_latency_ms = 0.0;
-        let mut disk_write_latency_ms = 0.0;
-        let mut disk_queue_length = 0.0;
-        let mut dpc_time_pct = 0.0;
-        let mut interrupt_time_pct = 0.0;
-
-        if let Some(q) = self.query.as_mut()
-            && q.collect().is_ok()
-        {
-            if let Some(c) = self.cpu_util {
-                cpu_util_pct = q.read_f64(c).unwrap_or(0.0).clamp(0.0, 100.0);
-            }
-            if let Some(c) = self.cpu_freq {
-                cpu_freq_pct = q.read_f64(c).unwrap_or(0.0).max(0.0);
-            }
-            if let Some(c) = self.page_reads {
-                hard_page_faults_per_sec = q.read_f64(c).unwrap_or(0.0).max(0.0);
-            }
-            if let Some(c) = self.disk_read_sec {
-                disk_read_latency_ms = (q.read_f64(c).unwrap_or(0.0) * 1000.0).max(0.0);
-            }
-            if let Some(c) = self.disk_write_sec {
-                disk_write_latency_ms = (q.read_f64(c).unwrap_or(0.0) * 1000.0).max(0.0);
-            }
-            if let Some(c) = self.disk_queue {
-                disk_queue_length = q.read_f64(c).unwrap_or(0.0).max(0.0);
-            }
-            if let Some(c) = self.dpc_time {
-                dpc_time_pct = q.read_f64(c).unwrap_or(0.0).clamp(0.0, 100.0);
-            }
-            if let Some(c) = self.interrupt_time {
-                interrupt_time_pct = q.read_f64(c).unwrap_or(0.0).clamp(0.0, 100.0);
-            }
-        }
-
-        let memory_load_pct = memory::quick_memory_load_pct();
+        let collected = self.query.as_mut().is_some_and(|q| q.collect().is_ok());
+        let query = self.query.as_ref().filter(|_| collected);
+        let read = |counter: LiveCounter| -> f64 {
+            query
+                .zip(counter)
+                .and_then(|(q, c)| q.read_f64(c))
+                .unwrap_or(0.0)
+                .max(0.0)
+        };
+        // The slowest disk matters; an average over idle disks would hide it.
+        let slowest_ms = |counter: LiveCounter| -> f64 {
+            query.zip(counter).map_or(0.0, |(q, c)| {
+                q.read_array(c)
+                    .iter()
+                    .filter(|(name, _)| name != "_Total")
+                    .fold(0.0, |max: f64, (_, secs)| max.max(secs * 1000.0))
+            })
+        };
 
         LiveTick {
             timestamp_secs: self.start.elapsed().as_secs_f64(),
-            cpu_util_pct,
-            cpu_freq_pct,
-            memory_load_pct,
-            hard_page_faults_per_sec,
-            disk_read_latency_ms,
-            disk_write_latency_ms,
-            disk_queue_length,
-            dpc_time_pct,
-            interrupt_time_pct,
+            cpu_util_pct: read(self.cpu_util).min(100.0),
+            cpu_freq_pct: read(self.cpu_freq),
+            memory_load_pct: memory::quick_memory_load_pct(),
+            hard_page_faults_per_sec: read(self.page_reads),
+            disk_read_latency_ms: slowest_ms(self.disk_read_sec),
+            disk_write_latency_ms: slowest_ms(self.disk_write_sec),
+            disk_queue_length: read(self.disk_queue),
+            dpc_time_pct: read(self.dpc_time).min(100.0),
+            interrupt_time_pct: read(self.interrupt_time).min(100.0),
         }
     }
 }
@@ -419,4 +391,24 @@ impl Default for LiveSampler {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Highest temperature reported by any physical drive, without the rest of a storage scan.
+#[cfg(windows)]
+pub fn hottest_drive_celsius() -> Option<i32> {
+    storage::hottest_drive_celsius()
+}
+
+/// Closes the console window that Windows opened only for this process, if any.
+#[cfg(windows)]
+pub fn release_own_console() {
+    win32::release_own_console();
+}
+
+#[cfg(not(windows))]
+pub fn release_own_console() {}
+
+#[cfg(not(windows))]
+pub fn windows_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from("/")
 }

@@ -1,16 +1,15 @@
-use crate::win32::{from_wide_slice, query_event_log_xmls, read_reg_dword, to_wide};
+use crate::win32::{PdhQuery, from_wide_slice, query_event_log_xmls, read_reg_dword, to_wide};
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
-    DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3,
-    IDXGIFactory1,
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
 };
 use windows::Win32::Graphics::Gdi::{
     DEVMODEW, DISPLAY_DEVICE_ATTACHED_TO_DESKTOP, DISPLAY_DEVICE_PRIMARY_DEVICE, DISPLAY_DEVICEW,
     ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW, EnumDisplaySettingsW,
 };
 use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
-use windows::core::{Interface, PCWSTR};
+use windows::core::PCWSTR;
 use winverdict_core::{
     CollectionContext, DisplayModeInfo, GpuAdapterInfo, GpuTelemetry, PrivilegeLevel, ProbeOutcome,
     ProcessTelemetry,
@@ -63,50 +62,95 @@ pub fn collect(
     )
 }
 
+/// System-wide video memory usage of one adapter in bytes.
+#[derive(Clone, Copy, Default)]
+struct AdapterUsage {
+    dedicated: u64,
+    shared: u64,
+}
+
+/// Reads `\GPU Adapter Memory(*)`, keyed by the lower-case `luid_0x..._0x...` instance prefix.
+///
+/// DXGI's `QueryVideoMemoryInfo` only reports the calling process, so it cannot be used to judge
+/// how full the GPU is.
+fn query_adapter_usage() -> BTreeMap<String, AdapterUsage> {
+    let mut usage: BTreeMap<String, AdapterUsage> = BTreeMap::new();
+    let Ok(mut q) = PdhQuery::open() else {
+        return usage;
+    };
+    let dedicated = q.add_english_counter(r"\GPU Adapter Memory(*)\Dedicated Usage");
+    let shared = q.add_english_counter(r"\GPU Adapter Memory(*)\Shared Usage");
+    if q.collect().is_err() {
+        return usage;
+    }
+    if let Ok(counter) = dedicated {
+        for (instance, bytes) in q.read_array(counter) {
+            usage.entry(luid_prefix(&instance)).or_default().dedicated += bytes.max(0.0) as u64;
+        }
+    }
+    if let Ok(counter) = shared {
+        for (instance, bytes) in q.read_array(counter) {
+            usage.entry(luid_prefix(&instance)).or_default().shared += bytes.max(0.0) as u64;
+        }
+    }
+    usage
+}
+
+/// `luid_0x00000000_0x0000D5B3_phys_0` -> `luid_0x00000000_0x0000d5b3`
+fn luid_prefix(instance: &str) -> String {
+    let lower = instance.to_ascii_lowercase();
+    match lower.find("_phys_") {
+        Some(end) => lower[..end].to_string(),
+        None => lower,
+    }
+}
+
 fn collect_dxgi_adapters() -> Vec<GpuAdapterInfo> {
     let mut adapters = Vec::new();
     let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
         return adapters;
     };
+    let usage = query_adapter_usage();
+    let mut seen = BTreeSet::new();
 
     let mut idx = 0u32;
-    while let Ok(adapter1) = unsafe { factory.EnumAdapters1(idx) } {
+    while let Ok(adapter) = unsafe { factory.EnumAdapters1(idx) } {
         idx += 1;
-        let Ok(desc) = (unsafe { adapter1.GetDesc1() }) else {
+        let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
             continue;
         };
         // Skip Microsoft Basic Render Driver (software fallback)
         if (desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32)) != 0 {
             continue;
         }
-
-        let name = from_wide_slice(&desc.Description);
-        let mut local_info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
-        let mut non_local_info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
-
-        if let Ok(adapter3) = adapter1.cast::<IDXGIAdapter3>() {
-            let _ = unsafe {
-                adapter3.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut local_info)
-            };
-            let _ = unsafe {
-                adapter3.QueryVideoMemoryInfo(
-                    0,
-                    DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL,
-                    &mut non_local_info,
-                )
-            };
+        let luid = format!(
+            "luid_0x{:08x}_0x{:08x}",
+            desc.AdapterLuid.HighPart, desc.AdapterLuid.LowPart
+        );
+        if !seen.insert(luid.clone()) {
+            continue;
         }
 
-        adapters.push(GpuAdapterInfo {
-            name,
+        let current = usage.get(&luid).copied().unwrap_or_default();
+        let info = GpuAdapterInfo {
+            name: from_wide_slice(&desc.Description),
             vendor_id: desc.VendorId,
             dedicated_vram_bytes: desc.DedicatedVideoMemory as u64,
             shared_system_memory_bytes: desc.SharedSystemMemory as u64,
-            local_usage_bytes: local_info.CurrentUsage,
-            local_budget_bytes: local_info.Budget,
-            non_local_usage_bytes: non_local_info.CurrentUsage,
-            non_local_budget_bytes: non_local_info.Budget,
-        });
+            local_usage_bytes: current.dedicated,
+            local_budget_bytes: desc.DedicatedVideoMemory as u64,
+            non_local_usage_bytes: current.shared,
+            non_local_budget_bytes: desc.SharedSystemMemory as u64,
+        };
+        // Virtual (indirect) displays clone the GPU they render on under a second LUID that never
+        // has memory of its own.
+        let idle_clone = !usage.contains_key(&luid)
+            && adapters.iter().any(|a: &GpuAdapterInfo| {
+                a.name == info.name && a.dedicated_vram_bytes == info.dedicated_vram_bytes
+            });
+        if !idle_clone {
+            adapters.push(info);
+        }
     }
 
     adapters

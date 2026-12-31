@@ -1,4 +1,7 @@
-use crate::win32::{PdhQuery, read_reg_dword, read_reg_string};
+use crate::win32::{
+    AlignedBuf, PdhQuery, query_code_integrity, query_isolated_user_mode, read_reg_dword,
+    read_reg_string,
+};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use windows::Win32::System::Power::{CallNtPowerInformation, ProcessorInformation};
@@ -44,20 +47,28 @@ pub fn collect(ctx: &CollectionContext) -> ProbeOutcome<CpuTelemetry> {
         collect_pdh_metrics(&mut telemetry);
     }
 
-    // 4. VBS / HVCI (Memory Integrity) read-only state
-    telemetry.vbs_enabled = read_reg_dword(
-        HKEY_LOCAL_MACHINE,
-        r"SYSTEM\CurrentControlSet\Control\DeviceGuard",
-        "EnableVirtualizationBasedSecurity",
-    )
-    .map(|v| v != 0);
-
-    telemetry.hvci_enabled = read_reg_dword(
-        HKEY_LOCAL_MACHINE,
-        r"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity",
-        "Enabled",
-    )
-    .map(|v| v != 0);
+    // 4. Running VBS / HVCI (Memory Integrity) state. The registry only holds the configuration,
+    //    which differs from reality before a reboot or on unsupported hardware.
+    telemetry.hvci_enabled = query_code_integrity().or_else(|| {
+        read_reg_dword(
+            HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity",
+            "Enabled",
+        )
+        .map(|v| v != 0)
+    });
+    telemetry.vbs_enabled = query_isolated_user_mode().or_else(|| {
+        read_reg_dword(
+            HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\DeviceGuard",
+            "EnableVirtualizationBasedSecurity",
+        )
+        .map(|v| v != 0)
+    });
+    // HVCI cannot run without VBS.
+    if telemetry.hvci_enabled == Some(true) {
+        telemetry.vbs_enabled = Some(true);
+    }
 
     ProbeOutcome::ok(
         telemetry,
@@ -70,11 +81,11 @@ fn collect_topology(out: &mut CpuTelemetry) {
     let mut len: u32 = 0;
     let _ = unsafe { GetLogicalProcessorInformationEx(RelationProcessorCore, None, &mut len) };
     if len > 0 {
-        let mut buf = vec![0u8; len as usize];
+        let mut buf = AlignedBuf::new(len as usize);
         let ok = unsafe {
             GetLogicalProcessorInformationEx(
                 RelationProcessorCore,
-                Some(buf.as_mut_ptr() as *mut SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX),
+                Some(buf.as_mut_ptr::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>()),
                 &mut len,
             )
         };
@@ -82,9 +93,8 @@ fn collect_topology(out: &mut CpuTelemetry) {
             let mut offset = 0usize;
             let mut eff_classes: BTreeMap<u8, u32> = BTreeMap::new();
             while offset < len as usize {
-                let ptr = unsafe {
-                    buf.as_ptr().add(offset) as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX
-                };
+                let ptr = unsafe { buf.as_ptr::<u8>().add(offset) }
+                    .cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>();
                 let info = unsafe { &*ptr };
                 if info.Size == 0 {
                     break;
@@ -129,11 +139,11 @@ fn collect_topology(out: &mut CpuTelemetry) {
     let mut numa_len: u32 = 0;
     let _ = unsafe { GetLogicalProcessorInformationEx(RelationNumaNode, None, &mut numa_len) };
     if numa_len > 0 {
-        let mut buf = vec![0u8; numa_len as usize];
+        let mut buf = AlignedBuf::new(numa_len as usize);
         if unsafe {
             GetLogicalProcessorInformationEx(
                 RelationNumaNode,
-                Some(buf.as_mut_ptr() as *mut SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX),
+                Some(buf.as_mut_ptr::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>()),
                 &mut numa_len,
             )
         }
@@ -141,9 +151,8 @@ fn collect_topology(out: &mut CpuTelemetry) {
         {
             let mut offset = 0usize;
             while offset < numa_len as usize {
-                let ptr = unsafe {
-                    buf.as_ptr().add(offset) as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX
-                };
+                let ptr = unsafe { buf.as_ptr::<u8>().add(offset) }
+                    .cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>();
                 let info = unsafe { &*ptr };
                 if info.Size == 0 {
                     break;
@@ -186,6 +195,11 @@ fn collect_power_clocks(out: &mut CpuTelemetry) {
             out.current_mhz = Some(avg_curr);
         }
         out.mhz_limit = min_limit;
+        out.worst_core_limit_pct = infos
+            .iter()
+            .filter(|i| i.max_mhz > 0 && i.mhz_limit > 0)
+            .map(|i| i.mhz_limit as f64 / i.max_mhz as f64 * 100.0)
+            .min_by(f64::total_cmp);
     }
 }
 

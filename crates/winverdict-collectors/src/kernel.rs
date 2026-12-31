@@ -1,6 +1,6 @@
 use crate::win32::{
-    PdhQuery, extract_xml_attr, extract_xml_tag_text, extract_xml_time_created,
-    query_event_log_xmls, to_wide,
+    PdhQuery, extract_xml_attr, extract_xml_event_id, extract_xml_tag_text,
+    extract_xml_time_created, query_event_log_xmls, to_wide, windows_dir,
 };
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
@@ -42,15 +42,27 @@ pub fn collect(ctx: &CollectionContext) -> ProbeOutcome<KernelTelemetry> {
         let q_whea = format!(
             "*[System[Provider[@Name='Microsoft-Windows-WHEA-Logger'] and TimeCreated[timediff(@SystemTime) <= {THIRTY_DAYS_MS}]]]"
         );
-        match query_event_log_xmls("System", &q_whea, 20) {
+        match query_event_log_xmls("System", &q_whea, 200) {
             Ok(xmls) => {
-                telemetry.whea_error_count_30d = xmls.len() as u32;
-                for xml in xmls.iter().take(4) {
-                    events.push(parse_kernel_event(
-                        xml,
-                        "WHEA-Logger",
-                        "Hardware error event",
-                    ));
+                let mut shown = 0;
+                for xml in &xmls {
+                    // Critical (1) and Error (2) are uncorrected, Warning (3) was repaired by the
+                    // hardware, and Information (4) only reports that WHEA started.
+                    let summary = match event_level(xml) {
+                        1 | 2 => {
+                            telemetry.whea_error_count_30d += 1;
+                            "Uncorrected hardware error"
+                        }
+                        3 => {
+                            telemetry.whea_corrected_count_30d += 1;
+                            "Hardware error corrected automatically"
+                        }
+                        _ => continue,
+                    };
+                    if shown < 4 {
+                        events.push(parse_kernel_event(xml, "WHEA-Logger", summary));
+                        shown += 1;
+                    }
                 }
             }
             Err(_) => notes.push("Could not read System Event Log for WHEA records.".to_string()),
@@ -92,9 +104,10 @@ pub fn collect(ctx: &CollectionContext) -> ProbeOutcome<KernelTelemetry> {
     }
 
     // 5. Recent Minidump & LiveKernelReports file counts (30 days)
-    telemetry.minidump_count_30d = count_recent_dumps(Path::new(r"C:\Windows\Minidump"));
+    let windows = windows_dir();
+    telemetry.minidump_count_30d = count_recent_dumps(&windows.join("Minidump"), 0);
     telemetry.live_kernel_report_count_30d =
-        count_recent_dumps(Path::new(r"C:\Windows\LiveKernelReports"));
+        count_recent_dumps(&windows.join("LiveKernelReports"), 0);
 
     let elapsed = start.elapsed().as_millis() as u64;
     if notes.is_empty() {
@@ -179,9 +192,7 @@ fn parse_kernel_event(
     fallback_summary: &str,
 ) -> KernelCrashEvent {
     let provider = extract_xml_attr(xml, "Name").unwrap_or_else(|| fallback_provider.to_string());
-    let event_id = extract_xml_tag_text(xml, "EventID")
-        .and_then(|s| s.parse::<u32>().ok())
-        .unwrap_or(0);
+    let event_id = extract_xml_event_id(xml).unwrap_or(0);
     let timestamp = extract_xml_time_created(xml);
     KernelCrashEvent {
         provider,
@@ -191,7 +202,13 @@ fn parse_kernel_event(
     }
 }
 
-fn count_recent_dumps(dir: &Path) -> u32 {
+fn event_level(xml: &str) -> u32 {
+    extract_xml_tag_text(xml, "Level")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0)
+}
+
+fn count_recent_dumps(dir: &Path, depth: u32) -> u32 {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
     };
@@ -199,8 +216,11 @@ fn count_recent_dumps(dir: &Path) -> u32 {
     let mut count = 0u32;
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
-            count = count.saturating_add(count_recent_dumps(&path));
+        // `file_type` does not follow links, so a junction cannot cause endless recursion.
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            if depth < 4 {
+                count = count.saturating_add(count_recent_dumps(&path, depth + 1));
+            }
             continue;
         }
         let is_dmp = path
