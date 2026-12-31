@@ -1,353 +1,59 @@
+use crate::fixes::{self, FixRequest, FixTask};
 use crate::state::WinVerdictApp;
 use crate::theme;
 use egui::{Color32, CornerRadius, Frame, Margin, RichText, Stroke, Ui};
-use std::path::Path;
-use winverdict_core::{StartupSource, human_bytes};
-use winverdict_remediate::{
-    DryRunPreview, RiskTier, SafeActionKind, create_system_restore_point, default_wslconfig_path,
-    execute_clean_bucket, execute_empty_recycle_bin, execute_toggle_user_startup,
-    execute_write_wslconfig, is_path_in_safe_allowlist, preview_clean_bucket,
-    preview_toggle_user_startup, preview_write_wslconfig, rollback_journal_entry,
-};
+use winverdict_core::{AuditReport, Msg, StartupSource, human_bytes};
+use winverdict_remediate::{DryRunPreview, SafeActionKind};
 
 pub fn show(app: &mut WinVerdictApp, ui: &mut Ui) {
-    // Safety Policy Header + Optional System Restore Point Action
-    theme::card_frame(ui).show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.heading("Safe Remediator (Opt-In)");
-            theme::pill_badge(ui, "Dry-Run Required", theme::EMERALD);
-            theme::pill_badge(ui, "Undo Journal Enabled", theme::CYAN);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .button("Create System Restore Point")
-                    .on_hover_text(
-                        "Creates a native Windows System Restore Point before making changes (requires Administrator mode).",
-                    )
-                    .clicked()
-                {
-                    match create_system_restore_point("WinVerdict Pre-Remediation Checkpoint") {
-                        Ok(msg) => app.set_toast(msg, false),
-                        Err(err) => app.set_toast(err, true),
-                    }
-                }
-            });
+    let locale = app.locale();
+    ui.horizontal(|ui| {
+        ui.heading(locale.t(Msg::NavRemediate));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let button = egui::Button::new(locale.t(Msg::ReRestorePoint));
+            if ui
+                .add_enabled(app.elevated && !app.is_fixing(), button)
+                .on_disabled_hover_text(locale.t(Msg::ErrRestoreNeedsAdmin))
+                .clicked()
+            {
+                app.start_fix(FixTask::RestorePoint, ui.ctx());
+            }
+            if app.is_fixing() {
+                theme::muted(ui, locale.t(Msg::ReWorking));
+                ui.spinner();
+            }
         });
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(
-                "Only Safe-tier user actions are exposed here. No action executes without an explicit Dry-Run Preview confirmation, and every reversible change can be rolled back in one click below.",
-            )
-            .size(12.0)
-            .color(theme::muted_color(ui)),
-        );
     });
+    theme::muted(ui, locale.t(Msg::ReIntro));
+    ui.add_space(8.0);
 
-    // Mandatory Dry-Run Preview Confirmation Modal/Card
     if let Some(preview) = app.pending_preview.clone() {
+        preview_card(app, ui, &preview);
         ui.add_space(10.0);
-        show_dry_run_confirmation(app, ui, &preview);
     }
 
-    ui.add_space(10.0);
-
-    let Some(report) = app.report.clone() else {
-        theme::card_frame(ui).show(ui, |ui| {
-            ui.label("Run a scan first to populate safe remediation candidates.");
-        });
-        return;
-    };
-
-    // -----------------------------------------------------------------------
-    // 1. Safe Storage Hygiene Cleanup (Allowlisted Buckets + Recycle Bin)
-    // -----------------------------------------------------------------------
-    theme::card_frame(ui).show(ui, |ui| {
-        ui.label(
-            RichText::new("1. Selective Safe Cache & Temp Hygiene")
-                .strong()
-                .size(14.5),
-        );
-        ui.label(
-            RichText::new(
-                "Strictly restricted to vetted temporary, shader cache, crash dump, and Recycle Bin locations. Locked files are safely skipped.",
-            )
-            .size(11.5)
-            .color(theme::muted_color(ui)),
-        );
-        ui.add_space(6.0);
-
-        if let Some(stor) = &report.snapshot.storage.data {
-            let candidates: Vec<_> = stor
-                .reclaimable_buckets
-                .iter()
-                .filter(|b| {
-                    b.safe_to_clean
-                        && b.total_bytes > 0
-                        && (b.category == "Recycle Bin"
-                            || is_path_in_safe_allowlist(Path::new(&b.path)))
-                })
-                .collect();
-
-            if candidates.is_empty() {
-                ui.label(
-                    RichText::new("No significant reclaimable cache buckets found.")
-                        .color(theme::EMERALD),
-                );
-            } else {
-                egui::Grid::new("remediate_cache_grid")
-                    .num_columns(4)
-                    .striped(true)
-                    .spacing([12.0, 6.0])
-                    .show(ui, |ui| {
-                        for h in ["Category", "Size", "Location", "Action"] {
-                            ui.label(RichText::new(h).strong().color(theme::muted_color(ui)));
-                        }
-                        ui.end_row();
-
-                        for b in candidates {
-                            ui.label(RichText::new(&b.category).strong());
-                            ui.label(RichText::new(human_bytes(b.total_bytes)).monospace());
-                            ui.label(
-                                RichText::new(&b.path)
-                                    .monospace()
-                                    .size(11.0)
-                                    .color(theme::muted_color(ui)),
-                            );
-                            if ui.button("Preview Clean").clicked() {
-                                if b.category == "Recycle Bin" {
-                                    app.pending_recycle_est = Some((b.total_bytes, b.file_count));
-                                    app.pending_preview = Some(DryRunPreview {
-                                        action: SafeActionKind::EmptyRecycleBin,
-                                        risk_tier: RiskTier::Safe,
-                                        reversible: false,
-                                        title: "Empty Windows Recycle Bin".to_string(),
-                                        summary: format!(
-                                            "Permanently empty approximately {} across {} item(s) currently in the Recycle Bin.",
-                                            human_bytes(b.total_bytes),
-                                            b.file_count
-                                        ),
-                                        affected_items: vec![format!(
-                                            "Windows Recycle Bin (~{}, {} items)",
-                                            human_bytes(b.total_bytes),
-                                            b.file_count
-                                        )],
-                                        estimated_reclaim_bytes: Some(b.total_bytes),
-                                        warnings: vec![
-                                            "Emptying the Recycle Bin is permanent and cannot be rolled back via Undo Journal."
-                                                .to_string(),
-                                        ],
-                                    });
-                                } else {
-                                    match preview_clean_bucket(&b.category, Path::new(&b.path)) {
-                                        Ok(prev) => app.pending_preview = Some(prev),
-                                        Err(e) => app.set_toast(e, true),
-                                    }
-                                }
-                            }
-                            ui.end_row();
-                        }
-                    });
+    // One task at a time; the journal must not be changed from two places.
+    let request = ui
+        .add_enabled_ui(!app.is_fixing(), |ui| {
+            let report = app.report.clone();
+            let mut request = None;
+            if let Some(report) = &report {
+                caches(app, report, &mut request, ui);
+                startup(app, report, &mut request, ui);
             }
-        }
-    });
-
-    ui.add_space(10.0);
-
-    // -----------------------------------------------------------------------
-    // 2. Reversible Current-User Startup App Manager (StartupApproved)
-    // -----------------------------------------------------------------------
-    theme::card_frame(ui).show(ui, |ui| {
-        ui.label(
-            RichText::new("2. Reversible Current-User Startup Manager (HKCU)")
-                .strong()
-                .size(14.5),
-        );
-        ui.label(
-            RichText::new(
-                "Uses Windows 11's native StartupApproved binary flag (identical to Task Manager) without deleting your Run entry. 100% lossless rollback.",
-            )
-            .size(11.5)
-            .color(theme::muted_color(ui)),
-        );
-        ui.add_space(6.0);
-
-        if let Some(boot) = &report.snapshot.boot.data {
-            let hkcu_items: Vec<_> = boot
-                .startup_items
-                .iter()
-                .filter(|s| s.source == StartupSource::HkcuRun)
-                .collect();
-
-            if hkcu_items.is_empty() {
-                ui.label(
-                    RichText::new("No HKCU\\...\\Run startup items detected.")
-                        .color(theme::muted_color(ui)),
-                );
-            } else {
-                egui::Grid::new("remediate_startup_grid")
-                    .num_columns(4)
-                    .striped(true)
-                    .spacing([12.0, 6.0])
-                    .show(ui, |ui| {
-                        for h in ["Current State", "Application", "Command", "Action"] {
-                            ui.label(RichText::new(h).strong().color(theme::muted_color(ui)));
-                        }
-                        ui.end_row();
-
-                        for item in hkcu_items {
-                            if item.enabled {
-                                theme::pill_badge(ui, "Enabled", theme::AMBER);
-                            } else {
-                                theme::pill_badge(ui, "Disabled", theme::MUTED_DARK);
-                            }
-                            ui.label(RichText::new(&item.name).strong());
-                            ui.label(
-                                RichText::new(&item.command)
-                                    .monospace()
-                                    .size(10.5)
-                                    .color(theme::muted_color(ui)),
-                            );
-                            let btn = if item.enabled {
-                                "Preview Disable"
-                            } else {
-                                "Preview Enable"
-                            };
-                            if ui.button(btn).clicked() {
-                                app.pending_preview = Some(preview_toggle_user_startup(
-                                    &item.name,
-                                    &item.command,
-                                    !item.enabled,
-                                ));
-                            }
-                            ui.end_row();
-                        }
-                    });
-            }
-        }
-    });
-
-    ui.add_space(10.0);
-
-    // -----------------------------------------------------------------------
-    // 3. Reversible WSL2 .wslconfig Safe Generator
-    // -----------------------------------------------------------------------
-    theme::card_frame(ui).show(ui, |ui| {
-        ui.label(
-            RichText::new("3. Reversible WSL2 Memory Cap Generator (.wslconfig)")
-                .strong()
-                .size(14.5),
-        );
-        ui.label(
-            RichText::new(
-                "Prevents vmmemWSL from holding 50% of host RAM indefinitely while preserving all unrelated .wslconfig lines. 100% lossless rollback.",
-            )
-            .size(11.5)
-            .color(theme::muted_color(ui)),
-        );
-        ui.add_space(6.0);
-
-        ui.horizontal_wrapped(|ui| {
-            ui.label("WSL2 RAM Limit (GB):");
-            ui.add(egui::Slider::new(&mut app.wsl_memory_gb, 2..=32).suffix(" GB"));
-            ui.separator();
-            ui.label("autoMemoryReclaim:");
-            for mode in ["gradual", "dropcache", "disabled"] {
-                if ui
-                    .selectable_label(app.wsl_auto_reclaim == mode, mode)
-                    .clicked()
-                {
-                    app.wsl_auto_reclaim = mode.to_string();
-                }
-            }
-            if ui.button("Preview .wslconfig").clicked() {
-                match default_wslconfig_path() {
-                    Ok(path) => {
-                        app.pending_preview = Some(preview_write_wslconfig(
-                            &path,
-                            app.wsl_memory_gb,
-                            &app.wsl_auto_reclaim,
-                        ));
-                    }
-                    Err(e) => app.set_toast(e, true),
-                }
-            }
-        });
-    });
-
-    ui.add_space(12.0);
-
-    // -----------------------------------------------------------------------
-    // 4. Persistent Undo Journal & 1-Click Rollback
-    // -----------------------------------------------------------------------
-    theme::card_frame(ui).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(format!(
-                    "Undo Journal & Rollback History ({} entries)",
-                    app.undo_journal.entries.len()
-                ))
-                .strong()
-                .size(14.5),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    RichText::new(app.undo_journal.path().display().to_string())
-                        .monospace()
-                        .size(10.5)
-                        .color(theme::muted_color(ui)),
-                );
-            });
-        });
-        ui.add_space(6.0);
-
-        if app.undo_journal.entries.is_empty() {
-            ui.label(
-                RichText::new("No remediation actions have been applied yet.")
-                    .color(theme::muted_color(ui)),
-            );
-        } else {
-            let mut rollback_id: Option<String> = None;
-            for entry in &app.undo_journal.entries {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(entry.timestamp.format("%Y-%m-%d %H:%M UTC").to_string())
-                            .monospace()
-                            .size(11.0)
-                            .color(theme::muted_color(ui)),
-                    );
-                    ui.label(RichText::new(&entry.title).strong());
-                    if entry.rolled_back {
-                        theme::pill_badge(ui, "Rolled Back", theme::EMERALD);
-                    } else if entry.reversible {
-                        theme::pill_badge(ui, "Reversible", theme::CYAN);
-                        if ui.small_button("Rollback").clicked() {
-                            rollback_id = Some(entry.id.clone());
-                        }
-                    } else {
-                        theme::pill_badge(ui, "Non-Reversible Cache", theme::MUTED_DARK);
-                    }
-                });
-                ui.label(
-                    RichText::new(&entry.detail)
-                        .size(11.5)
-                        .color(theme::muted_color(ui)),
-                );
-                ui.separator();
-            }
-
-            if let Some(id) = rollback_id {
-                match rollback_journal_entry(&mut app.undo_journal, &id) {
-                    Ok(msg) => {
-                        app.set_toast(format!("{msg} Run Quick Scan to refresh state."), false);
-                    }
-                    Err(e) => app.set_toast(e, true),
-                }
-            }
-        }
-    });
+            wsl(app, &mut request, ui);
+            request
+        })
+        .inner;
+    if let Some(request) = request {
+        app.preview_fix(request, ui.ctx());
+    }
+    journal(app, ui);
 }
 
-fn show_dry_run_confirmation(app: &mut WinVerdictApp, ui: &mut Ui, preview: &DryRunPreview) {
-    let border = if preview.reversible {
+fn preview_card(app: &mut WinVerdictApp, ui: &mut Ui, preview: &DryRunPreview) {
+    let locale = app.locale();
+    let accent = if preview.reversible {
         theme::CYAN
     } else {
         theme::AMBER
@@ -357,94 +63,232 @@ fn show_dry_run_confirmation(app: &mut WinVerdictApp, ui: &mut Ui, preview: &Dry
     } else {
         Color32::from_rgb(239, 246, 255)
     };
-
-    Frame::new()
+    let frame = Frame::new()
         .fill(fill)
-        .stroke(Stroke::new(1.5, border))
+        .stroke(Stroke::new(1.5, accent))
         .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(14))
-        .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                theme::pill_badge(ui, "DRY-RUN PREVIEW", border);
-                theme::pill_badge(ui, preview.risk_tier.label(), theme::EMERALD);
-                if preview.reversible {
-                    theme::pill_badge(ui, "100% Reversible", theme::CYAN);
-                } else {
-                    theme::pill_badge(ui, "Non-Reversible", theme::AMBER);
-                }
-                ui.label(RichText::new(&preview.title).size(15.0).strong());
-            });
+        .inner_margin(Margin::same(14));
+    let response = frame.show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            theme::pill_badge(ui, locale.t(Msg::RePreviewBadge), accent);
+            theme::pill_badge(ui, locale.t(Msg::ReSafe), theme::EMERALD);
+            let kind = if preview.reversible {
+                Msg::ReReversible
+            } else {
+                Msg::ReIrreversible
+            };
+            theme::pill_badge(ui, locale.t(kind), accent);
+        });
+        ui.add_space(6.0);
+        ui.label(RichText::new(preview.title(locale)).size(15.0).strong());
+        ui.label(preview.summary(locale));
 
+        if !preview.affected_items.is_empty() {
             ui.add_space(6.0);
-            ui.label(&preview.summary);
-
-            if !preview.affected_items.is_empty() {
-                ui.add_space(6.0);
-                egui::ScrollArea::vertical()
-                    .max_height(130.0)
-                    .show(ui, |ui| {
-                        for item in &preview.affected_items {
-                            ui.label(RichText::new(item).monospace().size(11.5));
-                        }
-                    });
-            }
-
-            for w in &preview.warnings {
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(format!("Note: {w}"))
-                        .size(11.5)
-                        .color(theme::AMBER),
+            if matches!(preview.action, SafeActionKind::CleanCacheBucket { .. }) {
+                let shown = preview.affected_items.len();
+                theme::muted(
+                    ui,
+                    locale.f(Msg::ReFilesShown, &[&shown, &preview.stats.items]),
                 );
             }
-
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui.button("Confirm & Apply Safe Action").clicked() {
-                    let result = match &preview.action {
-                        SafeActionKind::CleanCacheBucket { category, path } => {
-                            execute_clean_bucket(category, Path::new(path))
-                        }
-                        SafeActionKind::EmptyRecycleBin => {
-                            let (b, n) = app.pending_recycle_est.unwrap_or((0, 0));
-                            execute_empty_recycle_bin(b, n)
-                        }
-                        SafeActionKind::ToggleUserStartup { name, enable } => {
-                            execute_toggle_user_startup(name, *enable)
-                        }
-                        SafeActionKind::ConfigureWslConfig {
-                            memory_gb,
-                            auto_reclaim,
-                        } => default_wslconfig_path()
-                            .and_then(|p| execute_write_wslconfig(&p, *memory_gb, auto_reclaim)),
-                    };
-
-                    match result {
-                        Ok(outcome) => {
-                            let summary = outcome.summary.clone();
-                            if let Err(e) = app.undo_journal.record(outcome.journal_entry) {
-                                app.set_toast(
-                                    format!("{summary} (Warning: journal write failed: {e})"),
-                                    true,
-                                );
-                            } else {
-                                app.set_toast(
-                                    format!("{summary} Run Quick Scan to verify updated score."),
-                                    false,
-                                );
-                            }
-                            app.pending_preview = None;
-                            app.pending_recycle_est = None;
-                        }
-                        Err(e) => {
-                            app.set_toast(e, true);
-                        }
+            egui::ScrollArea::both()
+                .id_salt("preview_items")
+                .max_height(150.0)
+                .show(ui, |ui| {
+                    for item in &preview.affected_items {
+                        let text = RichText::new(item).monospace().size(11.5);
+                        ui.add(egui::Label::new(text).extend());
                     }
+                });
+        }
+        for warning in preview.warnings(locale) {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(warning)
+                    .size(12.0)
+                    .color(theme::ink(ui, theme::AMBER)),
+            );
+        }
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let confirm = egui::Button::new(RichText::new(locale.t(Msg::ReConfirm)).strong());
+            if ui.add_enabled(!app.is_fixing(), confirm).clicked() {
+                app.start_fix(FixTask::Execute(preview.clone()), ui.ctx());
+            }
+            if ui
+                .add_enabled(!app.is_fixing(), egui::Button::new(locale.t(Msg::Cancel)))
+                .clicked()
+            {
+                app.pending_preview = None;
+            }
+        });
+    });
+    // Bring the preview into view when it was requested further down the page.
+    let seen = egui::Id::unique("preview_seen");
+    let key = preview.title(locale) + &preview.target;
+    if ui.data(|d| d.get_temp::<String>(seen)).as_ref() != Some(&key) {
+        response.response.scroll_to_me(Some(egui::Align::TOP));
+        ui.data_mut(|d| d.insert_temp(seen, key));
+    }
+}
+
+fn caches(
+    app: &WinVerdictApp,
+    report: &AuditReport,
+    request: &mut Option<FixRequest>,
+    ui: &mut Ui,
+) {
+    let locale = app.locale();
+    theme::section(ui, locale.t(Msg::ReCaches), |ui| {
+        theme::muted(ui, locale.t(Msg::ReCachesIntro));
+        ui.add_space(6.0);
+        let mut buckets = fixes::cleanable_buckets(report).peekable();
+        if buckets.peek().is_none() {
+            ui.label(locale.t(Msg::ReCachesNone));
+            return;
+        }
+        let headers = [
+            locale.t(Msg::ColName),
+            locale.t(Msg::ColSize),
+            locale.t(Msg::ColAction),
+            locale.t(Msg::ColPath),
+        ];
+        theme::table(ui, "clean_table", &headers, |ui| {
+            for bucket in buckets {
+                ui.label(RichText::new(locale.bucket_name(&bucket.category)).strong());
+                theme::mono(ui, human_bytes(bucket.total_bytes));
+                if ui.button(locale.t(Msg::RePreviewClean)).clicked() {
+                    *request = Some(fixes::bucket_request(bucket));
                 }
-                if ui.button("Cancel").clicked() {
-                    app.pending_preview = None;
-                    app.pending_recycle_est = None;
+                theme::path_label(ui, &bucket.path);
+                ui.end_row();
+            }
+        });
+    });
+}
+
+fn startup(
+    app: &WinVerdictApp,
+    report: &AuditReport,
+    request: &mut Option<FixRequest>,
+    ui: &mut Ui,
+) {
+    let locale = app.locale();
+    theme::section(ui, locale.t(Msg::ReStartup), |ui| {
+        theme::muted(ui, locale.t(Msg::ReStartupIntro));
+        ui.add_space(6.0);
+        let mut items = report
+            .snapshot
+            .boot
+            .data
+            .iter()
+            .flat_map(|boot| &boot.startup_items)
+            .filter(|item| item.source == StartupSource::HkcuRun)
+            .peekable();
+        if items.peek().is_none() {
+            ui.label(locale.t(Msg::FoNone));
+            return;
+        }
+        let headers = [
+            locale.t(Msg::ColStatus),
+            locale.t(Msg::ColName),
+            locale.t(Msg::ColAction),
+            locale.t(Msg::FoColCommand),
+        ];
+        theme::table(ui, "startup_fix_table", &headers, |ui| {
+            for item in items {
+                let enabled = app
+                    .startup_changes
+                    .get(&item.name)
+                    .copied()
+                    .unwrap_or(item.enabled);
+                let (state, color, action) = if enabled {
+                    (Msg::Enabled, theme::CYAN, Msg::RePreviewDisable)
+                } else {
+                    (Msg::Disabled, theme::MUTED_DARK, Msg::RePreviewEnable)
+                };
+                theme::pill_badge(ui, locale.t(state), color);
+                ui.label(RichText::new(&item.name).strong());
+                if ui.button(locale.t(action)).clicked() {
+                    *request = Some(FixRequest::Startup {
+                        name: item.name.clone(),
+                        enable: !enabled,
+                    });
+                }
+                theme::path_label(ui, &item.command);
+                ui.end_row();
+            }
+        });
+    });
+}
+
+fn wsl(app: &mut WinVerdictApp, request: &mut Option<FixRequest>, ui: &mut Ui) {
+    let locale = app.locale();
+    theme::section(ui, locale.t(Msg::ReWsl), |ui| {
+        theme::muted(ui, locale.t(Msg::ReWslIntro));
+        ui.add_space(6.0);
+        // A limit above the installed RAM would have no effect.
+        let max_gb = app
+            .report
+            .as_ref()
+            .and_then(|r| r.snapshot.memory.data.as_ref())
+            .map_or(32, |m| (m.total_physical_bytes >> 30).clamp(4, 512) as u32);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(locale.t(Msg::ReWslLimit));
+            ui.add(egui::Slider::new(&mut app.wsl_memory_gb, 2..=max_gb).suffix(" GB"));
+            ui.separator();
+            ui.label(RichText::new("autoMemoryReclaim:").monospace());
+            for mode in ["gradual", "dropcache", "disabled"] {
+                if ui
+                    .selectable_label(app.wsl_auto_reclaim == mode, mode)
+                    .clicked()
+                {
+                    app.wsl_auto_reclaim = mode.to_string();
+                }
+            }
+            if ui.button(locale.t(Msg::ReWslPreview)).clicked() {
+                *request = Some(FixRequest::WslConfig {
+                    memory_gb: app.wsl_memory_gb,
+                    reclaim: app.wsl_auto_reclaim.clone(),
+                });
+            }
+        });
+    });
+}
+
+fn journal(app: &mut WinVerdictApp, ui: &mut Ui) {
+    let locale = app.locale();
+    let title = locale.f(Msg::ReJournal, &[&app.undo_journal.entries.len()]);
+    let mut rollback = None;
+    theme::section(ui, &title, |ui| {
+        theme::path_label(ui, &app.undo_journal.path().display().to_string());
+        ui.add_space(6.0);
+        if app.undo_journal.entries.is_empty() {
+            ui.label(locale.t(Msg::ReJournalNone));
+            return;
+        }
+        for entry in &app.undo_journal.entries {
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                theme::muted(ui, super::local_time(entry.timestamp, "%Y-%m-%d %H:%M"));
+                ui.label(RichText::new(entry.localized_title(locale)).strong());
+                if entry.rolled_back {
+                    theme::pill_badge(ui, locale.t(Msg::ReRolledBack), theme::EMERALD);
+                } else if entry.reversible {
+                    let button = egui::Button::new(locale.t(Msg::ReRollback)).small();
+                    if ui.add_enabled(!app.is_fixing(), button).clicked() {
+                        rollback = Some(entry.id.clone());
+                    }
+                } else {
+                    theme::pill_badge(ui, locale.t(Msg::ReIrreversible), theme::MUTED_DARK);
                 }
             });
-        });
+            theme::muted(ui, entry.localized_detail(locale));
+        }
+    });
+    if let Some(entry_id) = rollback {
+        app.start_fix(FixTask::Rollback { entry_id }, ui.ctx());
+    }
 }

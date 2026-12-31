@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
@@ -28,9 +28,20 @@ crossbeam-channel = "0.5"
 clap = { version = "4.6", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-eframe = "0.38"
+eframe = { version = "0.38", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "system_fonts",
+    "wgpu_no_default_features",
+] }
 egui = "0.38"
 egui_plot = "0.39"
+# Selects the graphics backends used by eframe. Vulkan is left out on purpose: outdated Intel
+# drivers crash inside it, and Direct3D 12 exists on every Windows 11 PC.
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "dx12", "gles", "wgsl"] }
+# Tests only: runs the views without a window and can render them to images.
+egui_kittest = { version = "0.38", features = ["wgpu"] }
 rfd = "0.18"
 windows = "0.101"
 

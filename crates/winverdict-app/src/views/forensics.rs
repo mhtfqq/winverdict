@@ -1,981 +1,785 @@
 use crate::state::{ForensicsSubTab, WinVerdictApp};
-use crate::theme;
+use crate::theme::{self, Stat};
 use egui::{RichText, Ui};
-use winverdict_core::{AuditReport, human_bytes, human_duration_ms};
+use winverdict_core::{
+    AuditReport, Locale, Msg, ShellExtensionKind, StorageTelemetry, human_bytes, human_duration_ms,
+};
+
+/// Long inventories are cut off here; exported JSON always contains everything.
+const MAX_ROWS: usize = 60;
 
 pub fn show(app: &mut WinVerdictApp, ui: &mut Ui) {
     let Some(report) = app.report.clone() else {
-        ui.label("Run a scan first to inspect System Forensics.");
+        super::no_report(app, ui);
         return;
     };
-
+    let locale = app.locale();
     ui.horizontal_wrapped(|ui| {
-        for (sub, label) in [
-            (ForensicsSubTab::BootPersistence, "Boot & Persistence"),
-            (ForensicsSubTab::StorageHygiene, "Storage & Hygiene"),
-            (ForensicsSubTab::MemoryHardware, "Memory & Hardware"),
-            (ForensicsSubTab::KernelGpuDisplay, "Kernel, GPU & Display"),
-            (
-                ForensicsSubTab::PowerNetworkRel,
-                "Power, Network & Reliability",
-            ),
+        for (tab, label) in [
+            (ForensicsSubTab::BootPersistence, Msg::FoTabBoot),
+            (ForensicsSubTab::ShellExtensions, Msg::FoTabShell),
+            (ForensicsSubTab::StorageHygiene, Msg::FoTabStorage),
+            (ForensicsSubTab::MemoryHardware, Msg::FoTabMemory),
+            (ForensicsSubTab::KernelGpuDisplay, Msg::FoTabKernel),
+            (ForensicsSubTab::PowerNetworkRel, Msg::FoTabPower),
         ] {
-            if ui
-                .selectable_label(app.forensics_tab == sub, RichText::new(label).strong())
-                .clicked()
-            {
-                app.forensics_tab = sub;
-            }
+            let text = RichText::new(locale.t(label)).strong();
+            ui.selectable_value(&mut app.forensics_tab, tab, text);
         }
     });
     ui.add_space(10.0);
 
-    match app.forensics_tab {
-        ForensicsSubTab::BootPersistence => show_boot_forensics(&report, ui),
-        ForensicsSubTab::StorageHygiene => show_storage_forensics(&report, ui),
-        ForensicsSubTab::MemoryHardware => show_memory_forensics(&report, ui),
-        ForensicsSubTab::KernelGpuDisplay => show_kernel_gpu_forensics(&report, ui),
-        ForensicsSubTab::PowerNetworkRel => show_power_network_forensics(&report, ui),
+    let shown = match app.forensics_tab {
+        ForensicsSubTab::BootPersistence => boot(&report, locale, ui),
+        ForensicsSubTab::ShellExtensions => {
+            shell_extensions(&report, &mut app.shell_third_party_only, locale, ui)
+        }
+        ForensicsSubTab::StorageHygiene => storage(&report, locale, ui),
+        ForensicsSubTab::MemoryHardware => memory(&report, locale, ui),
+        ForensicsSubTab::KernelGpuDisplay => kernel_and_gpu(&report, locale, ui),
+        ForensicsSubTab::PowerNetworkRel => power_and_network(&report, locale, ui),
+    };
+    if shown.is_none() {
+        theme::section(ui, "", |ui| ui.label(locale.t(Msg::Unavailable)));
     }
 }
 
-fn show_boot_forensics(report: &AuditReport, ui: &mut Ui) {
-    let Some(boot) = &report.snapshot.boot.data else {
-        ui.label("Boot telemetry unavailable.");
+fn or_na<T>(value: Option<T>, locale: Locale, format: impl Fn(T) -> String) -> String {
+    value.map_or_else(|| locale.t(Msg::NotAvailable).to_string(), format)
+}
+
+fn warn_if(condition: bool, color: egui::Color32) -> egui::Color32 {
+    if condition { color } else { theme::EMERALD }
+}
+
+/// Table with a shared "none found" text and a cut-off for very long lists.
+fn list<T>(
+    ui: &mut Ui,
+    id: &str,
+    locale: Locale,
+    headers: &[&str],
+    items: &[T],
+    row: impl Fn(&mut Ui, &T),
+) {
+    if items.is_empty() {
+        theme::muted(ui, locale.t(Msg::FoNone));
         return;
-    };
-
-    // Event ID 100 Summary Tiles
-    ui.horizontal_wrapped(|ui| {
-        theme::stat_card(
-            ui,
-            "Total Boot Time (Event 100)",
-            &boot
-                .last_boot_total_ms
-                .map(human_duration_ms)
-                .unwrap_or_else(|| "N/A".to_string()),
-            "Main + Post-Boot",
-            boot.last_boot_total_ms
-                .map(|ms| {
-                    if ms > 30_000 {
-                        theme::AMBER
-                    } else {
-                        theme::EMERALD
-                    }
-                })
-                .unwrap_or(theme::MUTED_DARK),
-        );
-        theme::stat_card(
-            ui,
-            "Main Path Boot",
-            &boot
-                .main_path_boot_ms
-                .map(human_duration_ms)
-                .unwrap_or_else(|| "N/A".to_string()),
-            "Kernel + Services + Logon",
-            theme::CYAN,
-        );
-        theme::stat_card(
-            ui,
-            "Post-Boot Stabilization",
-            &boot
-                .post_boot_ms
-                .map(human_duration_ms)
-                .unwrap_or_else(|| "N/A".to_string()),
-            "Desktop & Startup Apps",
-            theme::INDIGO,
-        );
-        let enabled_cnt = boot.startup_items.iter().filter(|s| s.enabled).count();
-        theme::stat_card(
-            ui,
-            "Active Startup Entries",
-            &format!("{enabled_cnt}"),
-            &format!(
-                "{} total ({} 3rd-party svcs)",
-                boot.startup_items.len(),
-                boot.third_party_auto_services.len()
-            ),
-            if enabled_cnt > 8 {
-                theme::AMBER
-            } else {
-                theme::EMERALD
-            },
-        );
+    }
+    theme::table(ui, id, headers, |ui| {
+        for item in items.iter().take(MAX_ROWS) {
+            row(ui, item);
+            ui.end_row();
+        }
     });
+    if items.len() > MAX_ROWS {
+        theme::muted(ui, locale.f(Msg::FoMore, &[&(items.len() - MAX_ROWS)]));
+    }
+}
 
-    ui.add_space(10.0);
+fn boot(report: &AuditReport, locale: Locale, ui: &mut Ui) -> Option<()> {
+    let boot = report.snapshot.boot.data.as_ref()?;
+    let duration = |ms: Option<u64>| or_na(ms, locale, human_duration_ms);
+    let neutral = |ms: Option<u64>| ms.map_or(theme::MUTED_DARK, |_| theme::CYAN);
+    let recorded = or_na(boot.last_boot_time, locale, |time| {
+        super::local_time(time, "%Y-%m-%d %H:%M")
+    });
+    let enabled = boot.startup_items.iter().filter(|s| s.enabled).count();
+    theme::stat_row(
+        ui,
+        &[
+            Stat::new(
+                locale.t(Msg::FoBootTotal),
+                duration(boot.last_boot_total_ms),
+                recorded,
+                match boot.last_boot_total_ms {
+                    None => theme::MUTED_DARK,
+                    Some(ms) => warn_if(ms > 30_000, theme::AMBER),
+                },
+            ),
+            Stat::new(
+                locale.t(Msg::FoBootMain),
+                duration(boot.main_path_boot_ms),
+                locale.t(Msg::FoBootMainSub),
+                neutral(boot.main_path_boot_ms),
+            ),
+            Stat::new(
+                locale.t(Msg::FoBootPost),
+                duration(boot.post_boot_ms),
+                locale.t(Msg::FoBootPostSub),
+                neutral(boot.post_boot_ms),
+            ),
+            Stat::new(
+                locale.t(Msg::FoStartupActive),
+                enabled.to_string(),
+                locale.f(
+                    Msg::FoStartupSub,
+                    &[
+                        &boot.startup_items.len(),
+                        &boot.third_party_auto_services.len(),
+                    ],
+                ),
+                warn_if(enabled > 8, theme::AMBER),
+            ),
+        ],
+    );
 
-    // Event ID 101 Boot Degradation Culprits
-    theme::card_frame(ui).show(ui, |ui| {
-        ui.label(
-            RichText::new("Boot Degradation Culprits (Event ID 101)")
-                .strong()
-                .size(14.0),
-        );
-        ui.add_space(6.0);
+    theme::section(ui, locale.t(Msg::FoCulprits), |ui| {
         if boot.boot_degradations.is_empty() {
-            ui.label(
-                RichText::new(
-                    "No application boot degradation events recorded in Diagnostics-Performance.",
-                )
-                .color(theme::muted_color(ui)),
-            );
-        } else {
-            egui::Grid::new("boot_deg_grid")
-                .num_columns(4)
-                .striped(true)
-                .spacing([14.0, 5.0])
-                .show(ui, |ui| {
-                    for h in ["Application", "Degradation", "Total Time", "Path"] {
-                        ui.label(RichText::new(h).strong().color(theme::muted_color(ui)));
-                    }
-                    ui.end_row();
-                    for ev in boot.boot_degradations.iter().take(15) {
-                        ui.label(RichText::new(&ev.name).strong());
-                        ui.label(
-                            RichText::new(format!("+{}", human_duration_ms(ev.degradation_ms)))
-                                .monospace()
-                                .color(if ev.degradation_ms >= 1500 {
-                                    theme::AMBER
-                                } else {
-                                    theme::CYAN
-                                }),
-                        );
-                        ui.label(RichText::new(human_duration_ms(ev.total_time_ms)).monospace());
-                        ui.label(
-                            RichText::new(ev.path.as_deref().unwrap_or("—"))
-                                .size(11.5)
-                                .color(theme::muted_color(ui)),
-                        );
-                        ui.end_row();
-                    }
-                });
-        }
-    });
-
-    ui.add_space(10.0);
-
-    // Startup Items Inventory
-    theme::card_frame(ui).show(ui, |ui| {
-        ui.label(
-            RichText::new("Registry & Startup Folder Inventory")
-                .strong()
-                .size(14.0),
-        );
-        ui.add_space(6.0);
-        if boot.startup_items.is_empty() {
-            ui.label("No startup entries found.");
-        } else {
-            egui::Grid::new("startup_grid")
-                .num_columns(4)
-                .striped(true)
-                .spacing([12.0, 5.0])
-                .show(ui, |ui| {
-                    for h in ["Status", "Name", "Source", "Command"] {
-                        ui.label(RichText::new(h).strong().color(theme::muted_color(ui)));
-                    }
-                    ui.end_row();
-                    for s in &boot.startup_items {
-                        if s.enabled {
-                            theme::pill_badge(ui, "Enabled", theme::AMBER);
-                        } else {
-                            theme::pill_badge(ui, "Disabled", theme::MUTED_DARK);
-                        }
-                        ui.label(RichText::new(&s.name).strong());
-                        ui.label(
-                            RichText::new(s.source.label())
-                                .size(11.5)
-                                .color(theme::muted_color(ui)),
-                        );
-                        ui.label(RichText::new(&s.command).monospace().size(11.0));
-                        ui.end_row();
-                    }
-                });
-        }
-    });
-
-    ui.add_space(10.0);
-
-    // Third-Party Auto-Start Services
-    theme::card_frame(ui).show(ui, |ui| {
-        ui.label(
-            RichText::new(format!(
-                "Third-Party Auto-Start Services ({})",
-                boot.third_party_auto_services.len()
-            ))
-            .strong()
-            .size(14.0),
-        );
-        ui.add_space(6.0);
-        if boot.third_party_auto_services.is_empty() {
-            ui.label(
-                RichText::new("No non-Windows auto-start services detected.")
-                    .color(theme::muted_color(ui)),
-            );
-        } else {
-            egui::Grid::new("services_grid")
-                .num_columns(3)
-                .striped(true)
-                .spacing([12.0, 4.0])
-                .show(ui, |ui| {
-                    for h in ["State", "Display Name", "Binary Path"] {
-                        ui.label(RichText::new(h).strong().color(theme::muted_color(ui)));
-                    }
-                    ui.end_row();
-                    for svc in boot.third_party_auto_services.iter().take(25) {
-                        theme::pill_badge(
-                            ui,
-                            if svc.running { "Running" } else { "Stopped" },
-                            if svc.running {
-                                theme::CYAN
-                            } else {
-                                theme::MUTED_DARK
-                            },
-                        );
-                        ui.label(RichText::new(&svc.display_name).strong());
-                        ui.label(RichText::new(&svc.binary_path).monospace().size(11.0));
-                        ui.end_row();
-                    }
-                });
-        }
-    });
-}
-
-fn show_storage_forensics(report: &AuditReport, ui: &mut Ui) {
-    let Some(stor) = &report.snapshot.storage.data else {
-        ui.label("Storage telemetry unavailable.");
-        return;
-    };
-
-    // Logical Volumes Capacity Cards
-    theme::card_frame(ui).show(ui, |ui| {
-        ui.label(RichText::new("Fixed Volumes").strong().size(14.0));
-        ui.add_space(6.0);
-        for vol in &stor.volumes {
-            let used_ratio = if vol.total_bytes > 0 {
-                vol.used_bytes() as f32 / vol.total_bytes as f32
-            } else {
-                0.0
+            // An unreadable log is not the same as a log without delays.
+            let text = match &report.snapshot.boot.note {
+                Some(note) => locale.probe_note(note),
+                None => locale.t(Msg::FoCulpritsNone).to_string(),
             };
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "{} ({})",
-                        vol.mount_point,
-                        if vol.label.is_empty() {
-                            "Local Disk"
-                        } else {
-                            &vol.label
-                        }
-                    ))
-                    .strong(),
-                );
-                if vol.is_os_volume {
-                    theme::pill_badge(ui, "OS Volume", theme::CYAN);
-                }
-                if vol.is_dev_drive {
-                    theme::pill_badge(ui, "ReFS / Dev Drive", theme::EMERALD);
-                }
-                ui.label(
-                    RichText::new(&vol.filesystem)
-                        .size(11.5)
-                        .color(theme::muted_color(ui)),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "{} free / {} ({:.1}% free)",
-                            human_bytes(vol.free_bytes),
-                            human_bytes(vol.total_bytes),
-                            vol.free_pct()
-                        ))
-                        .monospace()
-                        .color(if vol.free_pct() < 15.0 {
-                            theme::CORAL
-                        } else {
-                            theme::EMERALD
-                        }),
-                    );
-                });
-            });
-            ui.add(egui::ProgressBar::new(used_ratio).desired_height(8.0));
-            ui.add_space(8.0);
+            theme::muted(ui, text);
+            return;
         }
-    });
-
-    ui.add_space(10.0);
-
-    // Physical Drives Hardware Table
-    theme::card_frame(ui).show(ui, |ui| {
-        ui.label(
-            RichText::new("Physical Storage Hardware & Latency")
-                .strong()
-                .size(14.0),
-        );
-        ui.add_space(6.0);
-        egui::Grid::new("drives_grid")
-            .num_columns(7)
-            .striped(true)
-            .spacing([12.0, 5.0])
-            .show(ui, |ui| {
-                for h in [
-                    "Drive",
-                    "Model",
-                    "Bus",
-                    "Media",
-                    "TRIM",
-                    "Temp",
-                    "Latency (R / W)",
-                ] {
-                    ui.label(RichText::new(h).strong().color(theme::muted_color(ui)));
-                }
-                ui.end_row();
-                for d in &stor.physical_drives {
-                    ui.label(
-                        RichText::new(format!(
-                            "#{}{}",
-                            d.drive_index,
-                            if d.is_os_drive { " (OS)" } else { "" }
-                        ))
-                        .monospace(),
-                    );
-                    ui.label(RichText::new(&d.model).strong());
-                    ui.label(&d.bus_type);
-                    let media = match d.incurs_seek_penalty {
-                        Some(true) => "HDD (Rotational)",
-                        Some(false) => "SSD / Flash",
-                        None => "Needs Admin",
-                    };
-                    ui.label(media);
-                    ui.label(match d.trim_supported {
-                        Some(true) => "Supported",
-                        Some(false) => "No",
-                        None => "—",
-                    });
-                    ui.label(
-                        d.temperature_celsius
-                            .map(|t| format!("{t}°C"))
-                            .unwrap_or_else(|| "—".to_string()),
-                    );
-                    let lat = match (d.avg_read_latency_ms, d.avg_write_latency_ms) {
-                        (Some(r), Some(w)) => format!("{r:.2} / {w:.2} ms"),
-                        _ => "—".to_string(),
-                    };
-                    ui.label(RichText::new(lat).monospace());
-                    ui.end_row();
-                }
-            });
-    });
-
-    ui.add_space(10.0);
-
-    // Reclaimable Cache Hygiene Breakdown
-    theme::card_frame(ui).show(ui, |ui| {
-        let total_reclaimable: u64 = stor.reclaimable_buckets.iter().map(|b| b.total_bytes).sum();
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Reclaimable Cache & Temp Forensics")
-                    .strong()
-                    .size(14.0),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                theme::pill_badge(
+        let headers = [
+            locale.t(Msg::ColName),
+            locale.t(Msg::FoColDelay),
+            locale.t(Msg::FoColTotal),
+            locale.t(Msg::FoColTime),
+            locale.t(Msg::ColPath),
+        ];
+        list(
+            ui,
+            "boot_culprits",
+            locale,
+            &headers,
+            &boot.boot_degradations,
+            |ui, event| {
+                ui.label(RichText::new(&event.name).strong());
+                theme::mono(ui, format!("+{}", human_duration_ms(event.degradation_ms)));
+                theme::mono(ui, human_duration_ms(event.total_time_ms));
+                theme::mono(
                     ui,
-                    &format!("Total: {}", human_bytes(total_reclaimable)),
-                    if total_reclaimable > 5 * 1024 * 1024 * 1024 {
-                        theme::AMBER
-                    } else {
-                        theme::CYAN
-                    },
+                    or_na(event.timestamp, locale, |t| {
+                        super::local_time(t, "%Y-%m-%d")
+                    }),
                 );
-            });
-        });
-        ui.add_space(6.0);
-        if stor.reclaimable_buckets.is_empty() {
-            ui.label("No significant cache or temp directories detected.");
-        } else {
-            let max_b = stor.reclaimable_buckets[0].total_bytes.max(1);
-            for b in &stor.reclaimable_buckets {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&b.category).strong());
-                    ui.label(
-                        RichText::new(format!("({} files)", b.file_count))
-                            .size(11.5)
-                            .color(theme::muted_color(ui)),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(human_bytes(b.total_bytes))
-                                .monospace()
-                                .strong(),
-                        );
-                    });
-                });
-                ui.add(
-                    egui::ProgressBar::new(b.total_bytes as f32 / max_b as f32).desired_height(6.0),
-                );
-                ui.label(
-                    RichText::new(&b.path)
-                        .monospace()
-                        .size(10.5)
-                        .color(theme::muted_color(ui)),
-                );
-                ui.add_space(6.0);
-            }
-        }
+                theme::path_label(ui, event.path.as_deref().unwrap_or("-"));
+            },
+        );
     });
+
+    theme::section(ui, locale.t(Msg::FoStartupItems), |ui| {
+        let headers = [
+            locale.t(Msg::ColStatus),
+            locale.t(Msg::ColName),
+            locale.t(Msg::FoColSource),
+            locale.t(Msg::FoColCommand),
+        ];
+        list(
+            ui,
+            "startup_items",
+            locale,
+            &headers,
+            &boot.startup_items,
+            |ui, item| {
+                state_badge(ui, item.enabled, Msg::Enabled, Msg::Disabled, locale);
+                ui.label(RichText::new(&item.name).strong());
+                theme::muted(ui, item.source.label());
+                theme::path_label(ui, &item.command);
+            },
+        );
+    });
+
+    let services = &boot.third_party_auto_services;
+    theme::section(ui, &locale.f(Msg::FoServices, &[&services.len()]), |ui| {
+        let headers = [
+            locale.t(Msg::ColStatus),
+            locale.t(Msg::ColName),
+            locale.t(Msg::ColPath),
+        ];
+        list(ui, "services", locale, &headers, services, |ui, service| {
+            state_badge(ui, service.running, Msg::FoRunning, Msg::FoStopped, locale);
+            ui.label(RichText::new(&service.display_name).strong());
+            theme::path_label(ui, &service.binary_path);
+        });
+    });
+
+    let tasks = &boot.scheduled_tasks;
+    theme::section(ui, &locale.f(Msg::FoTasks, &[&tasks.len()]), |ui| {
+        let headers = [
+            locale.t(Msg::ColStatus),
+            locale.t(Msg::ColName),
+            locale.t(Msg::FoColTrigger),
+            locale.t(Msg::FoColCommand),
+        ];
+        list(ui, "tasks", locale, &headers, tasks, |ui, task| {
+            state_badge(ui, task.enabled, Msg::Enabled, Msg::Disabled, locale);
+            ui.label(RichText::new(&task.name).strong())
+                .on_hover_text(&task.path);
+            theme::muted(ui, &task.trigger_summary);
+            theme::path_label(ui, &task.command);
+        });
+    });
+    Some(())
 }
 
-fn show_memory_forensics(report: &AuditReport, ui: &mut Ui) {
-    let Some(mem) = &report.snapshot.memory.data else {
-        ui.label("Memory telemetry unavailable.");
-        return;
-    };
-
-    let commit_pct = if mem.commit_limit_bytes > 0 {
-        (mem.commit_total_bytes as f64 / mem.commit_limit_bytes as f64) * 100.0
+fn state_badge(ui: &mut Ui, on: bool, on_text: Msg, off_text: Msg, locale: Locale) {
+    if on {
+        theme::pill_badge(ui, locale.t(on_text), theme::CYAN);
     } else {
-        0.0
-    };
-
-    ui.horizontal_wrapped(|ui| {
-        theme::stat_card(
-            ui,
-            "Physical RAM",
-            &human_bytes(mem.total_physical_bytes),
-            &format!("{} available", human_bytes(mem.available_physical_bytes)),
-            theme::CYAN,
-        );
-        theme::stat_card(
-            ui,
-            "Commit Charge",
-            &format!("{commit_pct:.1}%"),
-            &format!(
-                "{} / {}",
-                human_bytes(mem.commit_total_bytes),
-                human_bytes(mem.commit_limit_bytes)
-            ),
-            if commit_pct > 80.0 {
-                theme::AMBER
-            } else {
-                theme::EMERALD
-            },
-        );
-        theme::stat_card(
-            ui,
-            "Kernel Non-Paged Pool",
-            &human_bytes(mem.kernel_nonpaged_bytes),
-            &format!("Paged: {}", human_bytes(mem.kernel_paged_bytes)),
-            if mem.kernel_nonpaged_bytes > 1_600 * 1024 * 1024 {
-                theme::CORAL
-            } else {
-                theme::INDIGO
-            },
-        );
-        theme::stat_card(
-            ui,
-            "Hard Page Faults",
-            &mem.page_reads_per_sec
-                .map(|v| format!("{v:.1} /s"))
-                .unwrap_or_else(|| "N/A".to_string()),
-            &format!("System Handles: {}", mem.system_handle_count),
-            theme::EMERALD,
-        );
-    });
-
-    ui.add_space(10.0);
-
-    // SMBIOS Type 17 DIMM Table
-    theme::card_frame(ui).show(ui, |ui| {
-        ui.label(
-            RichText::new(format!(
-                "SMBIOS Type 17 Physical Memory Modules ({} populated / {} total slots)",
-                mem.smbios_dimms.len(),
-                mem.total_dimm_slots
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| "?".to_string())
-            ))
-            .strong()
-            .size(14.0),
-        );
-        ui.add_space(6.0);
-        if mem.smbios_dimms.is_empty() {
-            ui.label(
-                RichText::new("No SMBIOS Type 17 entries exposed by firmware.")
-                    .color(theme::muted_color(ui)),
-            );
-        } else {
-            egui::Grid::new("smbios_grid")
-                .num_columns(6)
-                .striped(true)
-                .spacing([14.0, 5.0])
-                .show(ui, |ui| {
-                    for h in [
-                        "Slot",
-                        "Bank",
-                        "Capacity",
-                        "Type",
-                        "Configured / Rated",
-                        "Manufacturer",
-                    ] {
-                        ui.label(RichText::new(h).strong().color(theme::muted_color(ui)));
-                    }
-                    ui.end_row();
-                    for d in &mem.smbios_dimms {
-                        ui.label(RichText::new(&d.device_locator).strong().monospace());
-                        ui.label(&d.bank_locator);
-                        ui.label(RichText::new(format!("{} MB", d.size_mb)).monospace());
-                        ui.label(&d.memory_type);
-                        let spd = format!(
-                            "{} / {} MT/s",
-                            d.configured_speed_mts
-                                .map(|v| v.to_string())
-                                .unwrap_or_else(|| "—".to_string()),
-                            d.rated_speed_mts
-                                .map(|v| v.to_string())
-                                .unwrap_or_else(|| "—".to_string())
-                        );
-                        ui.label(RichText::new(spd).monospace());
-                        ui.label(&d.manufacturer);
-                        ui.end_row();
-                    }
-                });
-        }
-    });
-
-    ui.add_space(10.0);
-
-    // Handle / GDI / USER Object Outliers
-    theme::card_frame(ui).show(ui, |ui| {
-        ui.label(RichText::new("Process Handle & GDI/USER Object Outliers").strong().size(14.0));
-        ui.add_space(6.0);
-        if mem.handle_outliers.is_empty() {
-            ui.label(
-                RichText::new("No handle or GDI/USER object outliers detected (>5,000 handles or >1,500 GDI/USER objects).")
-                    .color(theme::EMERALD),
-            );
-        } else {
-            egui::Grid::new("handles_grid")
-                .num_columns(5)
-                .striped(true)
-                .spacing([14.0, 5.0])
-                .show(ui, |ui| {
-                    for h in ["PID", "Process", "Handles", "GDI Objects", "USER Objects"] {
-                        ui.label(RichText::new(h).strong().color(theme::muted_color(ui)));
-                    }
-                    ui.end_row();
-                    for p in &mem.handle_outliers {
-                        ui.label(RichText::new(format!("{}", p.pid)).monospace());
-                        ui.label(RichText::new(&p.name).strong());
-                        ui.label(RichText::new(format!("{}", p.handle_count)).monospace());
-                        ui.label(RichText::new(format!("{}", p.gdi_objects)).monospace());
-                        ui.label(RichText::new(format!("{}", p.user_objects)).monospace());
-                        ui.end_row();
-                    }
-                });
-        }
-    });
+        theme::pill_badge(ui, locale.t(off_text), theme::MUTED_DARK);
+    }
 }
 
-fn show_kernel_gpu_forensics(report: &AuditReport, ui: &mut Ui) {
-    // Kernel & Timer Latency
-    if let Some(k) = &report.snapshot.kernel.data {
-        let dpc_isr = k.dpc_time_pct.unwrap_or(0.0) + k.interrupt_time_pct.unwrap_or(0.0);
-        ui.horizontal_wrapped(|ui| {
-            theme::stat_card(
-                ui,
-                "DPC + Interrupt Time",
-                &format!("{dpc_isr:.2}%"),
-                &format!(
-                    "DPC {:.2}% / ISR {:.2}%",
-                    k.dpc_time_pct.unwrap_or(0.0),
-                    k.interrupt_time_pct.unwrap_or(0.0)
+fn shell_extensions(
+    report: &AuditReport,
+    third_party_only: &mut bool,
+    locale: Locale,
+    ui: &mut Ui,
+) -> Option<()> {
+    let extensions = &report.snapshot.boot.data.as_ref()?.shell_extensions;
+    let count = |kind, third_party: bool| {
+        extensions
+            .iter()
+            .filter(|e| e.kind == kind && (e.third_party || !third_party))
+            .count()
+    };
+    let menus = count(ShellExtensionKind::ContextMenu, true);
+    let overlays = count(ShellExtensionKind::IconOverlay, false);
+    let missing = extensions.iter().filter(|e| e.dll_missing).count();
+    theme::stat_row(
+        ui,
+        &[
+            Stat::new(
+                locale.t(Msg::FoShellMenus),
+                menus.to_string(),
+                locale.f(
+                    Msg::FoShellMenusSub,
+                    &[&count(ShellExtensionKind::ContextMenu, false)],
                 ),
-                if dpc_isr > 5.0 {
-                    theme::CORAL
-                } else {
-                    theme::EMERALD
-                },
+                warn_if(menus > 9, theme::AMBER),
+            ),
+            Stat::new(
+                locale.t(Msg::FoShellOverlays),
+                overlays.to_string(),
+                locale.t(Msg::FoShellOverlaysSub),
+                warn_if(overlays > 15, theme::AMBER),
+            ),
+            Stat::new(
+                locale.t(Msg::FoShellMissing),
+                missing.to_string(),
+                locale.t(Msg::FoShellMissingSub),
+                warn_if(missing > 0, theme::AMBER),
+            ),
+        ],
+    );
+    theme::section(ui, locale.t(Msg::FoTabShell), |ui| {
+        theme::muted(ui, locale.t(Msg::FoShellIntro));
+        ui.checkbox(third_party_only, locale.t(Msg::FoShellOnlyThirdParty));
+        ui.add_space(6.0);
+        let rows: Vec<_> = extensions
+            .iter()
+            .filter(|e| e.third_party || !*third_party_only)
+            .collect();
+        let headers = [
+            locale.t(Msg::ColType),
+            locale.t(Msg::ColName),
+            locale.t(Msg::FoColVendor),
+            locale.t(Msg::FoColScope),
+            locale.t(Msg::ColPath),
+        ];
+        list(ui, "shell_ext", locale, &headers, &rows, |ui, entry| {
+            ui.label(locale.t(match entry.kind {
+                ShellExtensionKind::ContextMenu => Msg::FoShellContextMenu,
+                ShellExtensionKind::IconOverlay => Msg::FoShellIconOverlay,
+            }));
+            ui.label(RichText::new(&entry.name).strong())
+                .on_hover_text(&entry.clsid);
+            ui.label(
+                entry
+                    .vendor
+                    .as_deref()
+                    .unwrap_or(locale.t(Msg::FoVendorUnknown)),
             );
-            theme::stat_card(
-                ui,
-                "Global Timer Resolution",
-                &k.timer_current_res_ms
-                    .map(|v| format!("{v:.2} ms"))
-                    .unwrap_or_else(|| "N/A".to_string()),
-                "Default idle ~15.6 ms",
-                if k.timer_current_res_ms.is_some_and(|v| v <= 1.05) {
-                    theme::AMBER
-                } else {
-                    theme::CYAN
-                },
-            );
-            theme::stat_card(
-                ui,
-                "Loaded Kernel Drivers",
-                &format!("{}", k.loaded_driver_count),
-                "Active .sys modules",
-                theme::INDIGO,
-            );
-            let crashes = k.whea_error_count_30d
-                + k.bugcheck_count_30d
-                + k.unexpected_shutdown_count_30d
-                + k.minidump_count_30d;
-            theme::stat_card(
-                ui,
-                "Kernel Incidents (30d)",
-                &format!("{crashes}"),
-                &format!(
-                    "WHEA: {} • BSOD: {} • Dumps: {}",
-                    k.whea_error_count_30d, k.bugcheck_count_30d, k.minidump_count_30d
-                ),
-                if crashes > 0 {
-                    theme::CORAL
-                } else {
-                    theme::EMERALD
-                },
-            );
-        });
-        ui.add_space(10.0);
-    }
-
-    // DXGI GPU Adapters & VRAM
-    if let Some(gpu) = &report.snapshot.gpu.data {
-        theme::card_frame(ui).show(ui, |ui| {
+            theme::path_label(ui, &entry.scopes.join(", "));
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("DXGI GPU Adapters & VRAM Budget")
-                        .strong()
-                        .size(14.0),
-                );
+                if entry.dll_missing {
+                    theme::pill_badge(ui, locale.t(Msg::FoShellMissingBadge), theme::AMBER);
+                }
+                theme::path_label(ui, entry.dll_path.as_deref().unwrap_or("-"));
+            });
+        });
+    });
+    Some(())
+}
+
+fn storage(report: &AuditReport, locale: Locale, ui: &mut Ui) -> Option<()> {
+    let storage = report.snapshot.storage.data.as_ref()?;
+    theme::section(ui, locale.t(Msg::FoVolumes), |ui| {
+        for volume in &storage.volumes {
+            ui.horizontal(|ui| {
+                let label = if volume.label.is_empty() {
+                    locale.t(Msg::FoLocalDisk)
+                } else {
+                    &volume.label
+                };
+                ui.label(RichText::new(format!("{} ({label})", volume.mount_point)).strong());
+                if volume.is_os_volume {
+                    theme::pill_badge(ui, locale.t(Msg::FoOsVolume), theme::CYAN);
+                }
+                if volume.is_dev_drive {
+                    theme::pill_badge(ui, "Dev Drive", theme::CYAN);
+                }
+                theme::muted(ui, &volume.filesystem);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some(hags) = gpu.hags_enabled {
-                        theme::pill_badge(
-                            ui,
-                            if hags {
-                                "HAGS: Enabled"
-                            } else {
-                                "HAGS: Disabled"
-                            },
-                            theme::CYAN,
-                        );
-                    }
-                    theme::pill_badge(
-                        ui,
-                        &format!("TDR Resets (30d): {}", gpu.tdr_reset_count_30d),
-                        if gpu.tdr_reset_count_30d > 0 {
-                            theme::CORAL
-                        } else {
-                            theme::EMERALD
-                        },
-                    );
+                    ui.label(locale.f(
+                        Msg::FoVolumeFree,
+                        &[
+                            &human_bytes(volume.free_bytes),
+                            &human_bytes(volume.total_bytes),
+                            &format!("{:.1}", volume.free_pct()),
+                        ],
+                    ));
                 });
             });
-            ui.add_space(6.0);
-            if gpu.adapters.is_empty() {
-                ui.label("No hardware DXGI adapters reported.");
-            } else {
-                egui::Grid::new("gpu_adapters_grid")
-                    .num_columns(5)
-                    .striped(true)
-                    .spacing([12.0, 5.0])
-                    .show(ui, |ui| {
-                        for h in [
-                            "Adapter",
-                            "Dedicated VRAM",
-                            "VRAM Used / Budget",
-                            "Shared RAM Spillover",
-                            "dwm.exe RAM",
-                        ] {
-                            ui.label(RichText::new(h).strong().color(theme::muted_color(ui)));
-                        }
-                        ui.end_row();
-                        for a in &gpu.adapters {
-                            ui.label(RichText::new(&a.name).strong());
-                            ui.label(
-                                RichText::new(human_bytes(a.dedicated_vram_bytes)).monospace(),
-                            );
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} / {}",
-                                    human_bytes(a.local_usage_bytes),
-                                    human_bytes(a.local_budget_bytes)
-                                ))
-                                .monospace(),
-                            );
-                            ui.label(
-                                RichText::new(human_bytes(a.non_local_usage_bytes)).monospace(),
-                            );
-                            ui.label(
-                                RichText::new(
-                                    gpu.dwm_private_bytes
-                                        .map(human_bytes)
-                                        .unwrap_or_else(|| "—".to_string()),
-                                )
-                                .monospace(),
-                            );
-                            ui.end_row();
-                        }
-                    });
+            let used = volume.used_bytes() as f32 / volume.total_bytes.max(1) as f32;
+            ui.add(egui::ProgressBar::new(used).desired_height(8.0));
+            ui.add_space(8.0);
+        }
+    });
+
+    theme::section(ui, locale.t(Msg::FoDrives), |ui| {
+        let headers = [
+            locale.t(Msg::FoColDrive),
+            locale.t(Msg::FoColModel),
+            locale.t(Msg::FoColBus),
+            locale.t(Msg::FoColMedia),
+            "TRIM",
+            locale.t(Msg::FoColTemp),
+            locale.t(Msg::FoColLatency),
+        ];
+        let drives = &storage.physical_drives;
+        list(ui, "drives", locale, &headers, drives, |ui, drive| {
+            let role = if drive.is_os_drive { " (OS)" } else { "" };
+            theme::mono(ui, format!("#{}{role}", drive.drive_index));
+            ui.label(RichText::new(&drive.model).strong());
+            ui.label(&drive.bus_type);
+            ui.label(match drive.incurs_seek_penalty {
+                Some(true) => "HDD",
+                Some(false) => "SSD",
+                None => "-",
+            });
+            ui.label(match drive.trim_supported {
+                Some(true) => locale.t(Msg::FoYes),
+                Some(false) => locale.t(Msg::FoNo),
+                None => "-",
+            });
+            match drive.temperature_celsius {
+                Some(celsius) => theme::mono(ui, format!("{celsius} °C")),
+                None if drive.temperature_needs_admin => {
+                    ui.label(locale.t(Msg::StatusNeedsAdmin));
+                }
+                None => theme::mono(ui, "-"),
             }
-        });
-
-        ui.add_space(10.0);
-
-        // Display Refresh Rate Audit Table
-        theme::card_frame(ui).show(ui, |ui| {
-            ui.label(
-                RichText::new("Displays & Refresh Rate Audit")
-                    .strong()
-                    .size(14.0),
+            let ms = |value: Option<f64>| value.map_or("-".to_string(), |v| format!("{v:.2}"));
+            theme::mono(
+                ui,
+                format!(
+                    "{} / {} ms",
+                    ms(drive.avg_read_latency_ms),
+                    ms(drive.avg_write_latency_ms)
+                ),
             );
-            ui.add_space(6.0);
-            if gpu.displays.is_empty() {
-                ui.label("No active desktop displays detected.");
-            } else {
-                egui::Grid::new("display_modes_grid")
-                    .num_columns(5)
-                    .striped(true)
-                    .spacing([14.0, 5.0])
-                    .show(ui, |ui| {
-                        for h in [
-                            "Monitor",
-                            "Role",
-                            "Resolution",
-                            "Current Hz",
-                            "Max Supported Hz",
-                        ] {
-                            ui.label(RichText::new(h).strong().color(theme::muted_color(ui)));
-                        }
-                        ui.end_row();
-                        for d in &gpu.displays {
-                            ui.label(RichText::new(&d.monitor_name).strong());
-                            ui.label(if d.is_primary { "Primary" } else { "Secondary" });
-                            ui.label(
-                                RichText::new(format!("{}x{}", d.width, d.height)).monospace(),
-                            );
-                            let mismatch = d.max_supported_refresh_hz
-                                >= d.current_refresh_hz.saturating_add(15);
-                            ui.label(
-                                RichText::new(format!("{} Hz", d.current_refresh_hz))
-                                    .monospace()
-                                    .color(if mismatch {
-                                        theme::AMBER
-                                    } else {
-                                        theme::EMERALD
-                                    }),
-                            );
-                            ui.label(
-                                RichText::new(format!("{} Hz", d.max_supported_refresh_hz))
-                                    .monospace(),
-                            );
-                            ui.end_row();
-                        }
-                    });
-            }
         });
-    }
+    });
+    reclaimable(storage, locale, ui);
+    Some(())
 }
 
-fn show_power_network_forensics(report: &AuditReport, ui: &mut Ui) {
-    // Power, Battery & Modern Standby
-    if let Some(pwr) = &report.snapshot.power.data {
-        ui.horizontal_wrapped(|ui| {
-            theme::stat_card(
-                ui,
-                "Active Power Plan",
-                &pwr.active_scheme_name,
-                match pwr.on_ac_power {
-                    Some(true) => "Source: AC Wall Power",
-                    Some(false) => "Source: Battery (DC)",
-                    None => "Source: Unknown",
-                },
+fn reclaimable(storage: &StorageTelemetry, locale: Locale, ui: &mut Ui) {
+    theme::section(ui, locale.t(Msg::FoReclaimable), |ui| {
+        let buckets = &storage.reclaimable_buckets;
+        if buckets.is_empty() {
+            theme::muted(ui, locale.t(Msg::FoNone));
+        }
+        let largest = buckets.iter().map(|b| b.total_bytes).max().unwrap_or(0);
+        for bucket in buckets {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(locale.bucket_name(&bucket.category)).strong());
+                theme::muted(ui, locale.f(Msg::FoFiles, &[&bucket.file_count]));
+                if !bucket.safe_to_clean {
+                    theme::pill_badge(ui, locale.t(Msg::FoNotCleaned), theme::MUTED_DARK);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    theme::mono(ui, human_bytes(bucket.total_bytes));
+                });
+            });
+            let share = bucket.total_bytes as f32 / largest.max(1) as f32;
+            ui.add(egui::ProgressBar::new(share).desired_height(6.0));
+            theme::path_label(ui, &bucket.path);
+            ui.add_space(6.0);
+        }
+    });
+}
+
+fn memory(report: &AuditReport, locale: Locale, ui: &mut Ui) -> Option<()> {
+    let memory = report.snapshot.memory.data.as_ref()?;
+    let commit = memory.commit_total_bytes as f64 / memory.commit_limit_bytes.max(1) as f64 * 100.0;
+    theme::stat_row(
+        ui,
+        &[
+            Stat::new(
+                locale.t(Msg::FoRam),
+                human_bytes(memory.total_physical_bytes),
+                locale.f(
+                    Msg::FoRamFree,
+                    &[&human_bytes(memory.available_physical_bytes)],
+                ),
                 theme::CYAN,
+            ),
+            Stat::new(
+                locale.t(Msg::MetricCommitCharge),
+                format!("{commit:.1}%"),
+                format!(
+                    "{} / {}",
+                    human_bytes(memory.commit_total_bytes),
+                    human_bytes(memory.commit_limit_bytes)
+                ),
+                warn_if(commit > 80.0, theme::AMBER),
+            ),
+            Stat::new(
+                locale.t(Msg::FoPool),
+                human_bytes(memory.kernel_nonpaged_bytes),
+                locale.f(Msg::FoPoolSub, &[&human_bytes(memory.kernel_paged_bytes)]),
+                theme::CYAN,
+            ),
+            Stat::new(
+                locale.t(Msg::MetricHardFaults),
+                or_na(memory.page_reads_per_sec, locale, |v| format!("{v:.1} /s")),
+                locale.f(Msg::FoHandlesSub, &[&memory.system_handle_count]),
+                theme::CYAN,
+            ),
+        ],
+    );
+
+    let slots = memory
+        .total_dimm_slots
+        .map_or("?".to_string(), |n| n.to_string());
+    let title = locale.f(Msg::FoDimms, &[&memory.smbios_dimms.len(), &slots]);
+    theme::section(ui, &title, |ui| {
+        let headers = [
+            locale.t(Msg::FoColSlot),
+            locale.t(Msg::ColSize),
+            locale.t(Msg::ColType),
+            locale.t(Msg::FoColSpeed),
+            locale.t(Msg::FoColMaker),
+        ];
+        let dimms = &memory.smbios_dimms;
+        list(ui, "dimms", locale, &headers, dimms, |ui, dimm| {
+            ui.label(RichText::new(&dimm.device_locator).strong())
+                .on_hover_text(&dimm.bank_locator);
+            theme::mono(ui, human_bytes(dimm.size_mb * 1024 * 1024));
+            ui.label(&dimm.memory_type);
+            let speed = |mts: Option<u32>| mts.map_or("-".to_string(), |v| v.to_string());
+            theme::mono(
+                ui,
+                format!(
+                    "{} / {} MT/s",
+                    speed(dimm.configured_speed_mts),
+                    speed(dimm.rated_speed_mts)
+                ),
             );
-            if pwr.battery_present {
-                theme::stat_card(
-                    ui,
-                    "Battery Health",
-                    &pwr.health_pct
-                        .map(|h| format!("{h:.1}%"))
-                        .unwrap_or_else(|| "N/A".to_string()),
-                    &format!(
-                        "{} / {} mWh (Cycles: {})",
-                        pwr.full_charged_capacity_mwh
-                            .map(|v| v.to_string())
-                            .unwrap_or_else(|| "?".to_string()),
-                        pwr.designed_capacity_mwh
-                            .map(|v| v.to_string())
-                            .unwrap_or_else(|| "?".to_string()),
-                        pwr.cycle_count
-                            .map(|v| v.to_string())
-                            .unwrap_or_else(|| "?".to_string()),
+            ui.label(&dimm.manufacturer);
+        });
+    });
+
+    theme::section(ui, locale.t(Msg::FoOutliers), |ui| {
+        if memory.handle_outliers.is_empty() {
+            theme::muted(ui, locale.t(Msg::FoOutliersNone));
+            return;
+        }
+        let headers = [
+            "PID",
+            locale.t(Msg::ColProcess),
+            locale.t(Msg::ColHandles),
+            "GDI",
+            "USER",
+        ];
+        let outliers = &memory.handle_outliers;
+        list(ui, "outliers", locale, &headers, outliers, |ui, process| {
+            theme::mono(ui, process.pid.to_string());
+            ui.label(RichText::new(&process.name).strong());
+            theme::mono(ui, process.handle_count.to_string());
+            theme::mono(ui, process.gdi_objects.to_string());
+            theme::mono(ui, process.user_objects.to_string());
+        });
+    });
+    Some(())
+}
+
+fn kernel_and_gpu(report: &AuditReport, locale: Locale, ui: &mut Ui) -> Option<()> {
+    let kernel = report.snapshot.kernel.data.as_ref();
+    let gpu = report.snapshot.gpu.data.as_ref();
+    if kernel.is_none() && gpu.is_none() {
+        return None;
+    }
+    if let Some(kernel) = kernel {
+        let latency = kernel
+            .dpc_time_pct
+            .zip(kernel.interrupt_time_pct)
+            .map(|(dpc, isr)| dpc + isr);
+        let crashes = kernel.bugcheck_count_30d.max(kernel.minidump_count_30d);
+        let incidents =
+            kernel.whea_error_count_30d + crashes + kernel.unexpected_shutdown_count_30d;
+        theme::stat_row(
+            ui,
+            &[
+                Stat::new(
+                    locale.t(Msg::MetricKernelLatency),
+                    or_na(latency, locale, |v| format!("{v:.2}%")),
+                    locale.f(
+                        Msg::LvDpcSub,
+                        &[
+                            &format!("{:.2}", kernel.dpc_time_pct.unwrap_or(0.0)),
+                            &format!("{:.2}", kernel.interrupt_time_pct.unwrap_or(0.0)),
+                        ],
                     ),
-                    if pwr.health_pct.is_some_and(|h| h < 75.0) {
-                        theme::AMBER
-                    } else {
-                        theme::EMERALD
+                    warn_if(latency.is_some_and(|v| v > 5.0), theme::CORAL),
+                ),
+                Stat::new(
+                    locale.t(Msg::MetricTimerResolution),
+                    or_na(kernel.timer_current_res_ms, locale, |v| {
+                        format!("{v:.2} ms")
+                    }),
+                    locale.t(Msg::FoTimerSub),
+                    theme::CYAN,
+                ),
+                Stat::new(
+                    locale.t(Msg::FoDrivers),
+                    kernel.loaded_driver_count.to_string(),
+                    ".sys",
+                    theme::CYAN,
+                ),
+                Stat::new(
+                    locale.t(Msg::FoIncidents),
+                    incidents.to_string(),
+                    locale.f(
+                        Msg::FoIncidentsSub,
+                        &[
+                            &kernel.whea_error_count_30d,
+                            &crashes,
+                            &kernel.unexpected_shutdown_count_30d,
+                        ],
+                    ),
+                    warn_if(incidents > 0, theme::CORAL),
+                ),
+            ],
+        );
+        if !kernel.recent_kernel_events.is_empty() {
+            theme::section(ui, locale.t(Msg::FoEvents), |ui| {
+                let headers = [
+                    locale.t(Msg::FoColTime),
+                    locale.t(Msg::FoColSource),
+                    "ID",
+                    locale.t(Msg::FoColDetails),
+                ];
+                let events = &kernel.recent_kernel_events;
+                list(
+                    ui,
+                    "kernel_events",
+                    locale,
+                    &headers,
+                    events,
+                    |ui, event| {
+                        theme::mono(
+                            ui,
+                            or_na(event.timestamp, locale, |t| {
+                                super::local_time(t, "%Y-%m-%d %H:%M")
+                            }),
+                        );
+                        ui.label(&event.provider);
+                        theme::mono(ui, event.event_id.to_string());
+                        theme::path_label(ui, &event.summary);
                     },
                 );
-                theme::stat_card(
-                    ui,
-                    "Power Draw",
-                    &pwr.discharge_rate_mw
-                        .map(|mw| format!("{:.1} W", mw as f64 / 1000.0))
-                        .unwrap_or_else(|| {
-                            if pwr.is_charging {
-                                "Charging".to_string()
-                            } else {
-                                "AC Idle".to_string()
-                            }
-                        }),
-                    &format!(
-                        "Charge: {}%",
-                        pwr.battery_percent
-                            .map(|p| p.to_string())
-                            .unwrap_or_else(|| "?".to_string())
-                    ),
-                    theme::INDIGO,
-                );
-            }
-            theme::stat_card(
-                ui,
-                "Modern Standby (7d)",
-                &format!("{} exits", pwr.modern_standby_exits_7d),
-                &format!("{} entries (Events 506/507)", pwr.modern_standby_entries_7d),
-                if pwr.battery_present && pwr.modern_standby_exits_7d >= 25 {
-                    theme::AMBER
-                } else {
-                    theme::EMERALD
-                },
-            );
-        });
-        ui.add_space(10.0);
+            });
+        }
     }
 
-    // Network Adapters & Reliability
-    if let Some(nr) = &report.snapshot.network_reliability.data {
-        theme::card_frame(ui).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Active Physical Network Adapters")
-                        .strong()
-                        .size(14.0),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    theme::pill_badge(
-                        ui,
-                        &format!("Active IPv4 TCP Sockets: {}", nr.active_tcp_connections),
-                        theme::CYAN,
-                    );
-                });
-            });
-            ui.add_space(6.0);
-            if nr.adapters.is_empty() {
-                ui.label("No active physical Ethernet or Wi-Fi adapters detected.");
-            } else {
-                egui::Grid::new("nic_grid")
-                    .num_columns(5)
-                    .striped(true)
-                    .spacing([12.0, 5.0])
-                    .show(ui, |ui| {
-                        for h in [
-                            "Interface",
-                            "Type",
-                            "Link Speed",
-                            "In/Out Errors",
-                            "Discards",
-                        ] {
-                            ui.label(RichText::new(h).strong().color(theme::muted_color(ui)));
-                        }
-                        ui.end_row();
-                        for nic in &nr.adapters {
-                            ui.label(RichText::new(&nic.alias).strong());
-                            ui.label(if nic.is_wireless { "Wi-Fi" } else { "Ethernet" });
-                            ui.label(
-                                RichText::new(format!("{} Mbps", nic.link_speed_mbps)).monospace(),
-                            );
-                            ui.label(
-                                RichText::new(format!("{} / {}", nic.in_errors, nic.out_errors))
-                                    .monospace(),
-                            );
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} / {}",
-                                    nic.in_discards, nic.out_discards
-                                ))
-                                .monospace(),
-                            );
-                            ui.end_row();
-                        }
-                    });
-            }
-        });
-
-        ui.add_space(10.0);
-
-        // OS Reliability, Crash Storms, Defender & WSL2
-        theme::card_frame(ui).show(ui, |ui| {
-            ui.label(RichText::new("OS Reliability (14d), Defender & WSL2").strong().size(14.0));
-            ui.add_space(6.0);
+    if let Some(gpu) = gpu {
+        theme::section(ui, locale.t(Msg::FoGpus), |ui| {
             ui.horizontal_wrapped(|ui| {
+                if let Some(hags) = gpu.hags_enabled {
+                    let state = locale.t(if hags { Msg::Enabled } else { Msg::Disabled });
+                    theme::pill_badge(ui, &format!("HAGS: {state}"), theme::CYAN);
+                }
+                let resets = gpu.tdr_reset_count_30d;
                 theme::pill_badge(
                     ui,
-                    &format!("Disk I/O Errors (14d): {}", nr.disk_error_events_14d),
-                    if nr.disk_error_events_14d > 0 {
-                        theme::CORAL
-                    } else {
-                        theme::EMERALD
-                    },
+                    &locale.f(Msg::FoTdr, &[&resets]),
+                    warn_if(resets > 0, theme::CORAL),
                 );
-                if let Some(wsl) = nr.wsl_memory_bytes {
-                    theme::pill_badge(
-                        ui,
-                        &format!(
-                            "WSL2 (vmmem): {} (cap: {})",
-                            human_bytes(wsl),
-                            nr.wslconfig_memory_cap.as_deref().unwrap_or("none")
-                        ),
-                        theme::INDIGO,
-                    );
-                }
-                if let Some(def_cpu) = nr.defender_cpu_pct {
-                    theme::pill_badge(
-                        ui,
-                        &format!("Defender MsMpEng CPU: {def_cpu:.1}%"),
-                        if def_cpu >= 12.0 {
-                            theme::AMBER
-                        } else {
-                            theme::MUTED_DARK
-                        },
-                    );
+                if let Some(bytes) = gpu.dwm_private_bytes {
+                    let text = format!("dwm.exe: {}", human_bytes(bytes));
+                    theme::pill_badge(ui, &text, theme::MUTED_DARK);
                 }
             });
-
-            ui.add_space(8.0);
-            if nr.app_reliability_clusters.is_empty() {
-                ui.label(
-                    RichText::new("No application crash or hang events (Event 1000/1002) recorded in the last 14 days.")
-                        .color(theme::EMERALD),
+            ui.add_space(6.0);
+            let headers = [
+                locale.t(Msg::FoColModel),
+                locale.t(Msg::FoColVram),
+                locale.t(Msg::FoColVramUsed),
+                locale.t(Msg::FoColShared),
+            ];
+            list(
+                ui,
+                "gpus",
+                locale,
+                &headers,
+                &gpu.adapters,
+                |ui, adapter| {
+                    ui.label(RichText::new(&adapter.name).strong());
+                    theme::mono(ui, human_bytes(adapter.dedicated_vram_bytes));
+                    theme::mono(ui, human_bytes(adapter.local_usage_bytes));
+                    theme::mono(ui, human_bytes(adapter.non_local_usage_bytes));
+                },
+            );
+        });
+        theme::section(ui, locale.t(Msg::FoDisplays), |ui| {
+            let headers = [
+                locale.t(Msg::ColName),
+                locale.t(Msg::FoColResolution),
+                locale.t(Msg::FoColRefresh),
+            ];
+            let displays = &gpu.displays;
+            list(ui, "displays", locale, &headers, displays, |ui, display| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&display.monitor_name).strong());
+                    if display.is_primary {
+                        theme::pill_badge(ui, locale.t(Msg::FoPrimary), theme::CYAN);
+                    }
+                });
+                theme::mono(ui, format!("{} x {}", display.width, display.height));
+                theme::mono(
+                    ui,
+                    format!(
+                        "{} / {} Hz",
+                        display.current_refresh_hz, display.max_supported_refresh_hz
+                    ),
                 );
-            } else {
-                egui::Grid::new("reliability_grid")
-                    .num_columns(3)
-                    .striped(true)
-                    .spacing([16.0, 5.0])
-                    .show(ui, |ui| {
-                        for h in ["Application", "Crashes (Event 1000)", "Hangs (Event 1002)"] {
-                            ui.label(RichText::new(h).strong().color(theme::muted_color(ui)));
-                        }
-                        ui.end_row();
-                        for c in &nr.app_reliability_clusters {
-                            ui.label(RichText::new(&c.app_name).strong());
-                            ui.label(RichText::new(format!("{}", c.crash_count_14d)).monospace());
-                            ui.label(RichText::new(format!("{}", c.hang_count_14d)).monospace());
-                            ui.end_row();
-                        }
-                    });
-            }
+            });
         });
     }
+    Some(())
+}
+
+fn power_and_network(report: &AuditReport, locale: Locale, ui: &mut Ui) -> Option<()> {
+    let power = report.snapshot.power.data.as_ref();
+    let network = report.snapshot.network_reliability.data.as_ref();
+    if power.is_none() && network.is_none() {
+        return None;
+    }
+    if let Some(power) = power {
+        let mut stats = vec![Stat::new(
+            locale.t(Msg::FoPlan),
+            &power.active_scheme_name,
+            match power.on_ac_power {
+                Some(true) => locale.t(Msg::FoOnAc),
+                Some(false) => locale.t(Msg::FoOnBattery),
+                None => locale.t(Msg::NotAvailable),
+            },
+            theme::CYAN,
+        )];
+        if power.battery_present {
+            let number = |value: Option<u32>| value.map_or("?".to_string(), |v| v.to_string());
+            let full = number(power.full_charged_capacity_mwh);
+            let design = number(power.designed_capacity_mwh);
+            // Many batteries do not report how often they were charged.
+            let capacity = match power.cycle_count {
+                Some(cycles) => locale.f(Msg::FoBatterySub, &[&full, &design, &cycles]),
+                None => locale.f(Msg::FoBatteryCapacity, &[&full, &design]),
+            };
+            stats.push(Stat::new(
+                locale.t(Msg::MetricBatteryHealth),
+                or_na(power.health_pct, locale, |h| format!("{h:.1}%")),
+                capacity,
+                warn_if(power.health_pct.is_some_and(|h| h < 75.0), theme::AMBER),
+            ));
+            let draw = match power.discharge_rate_mw {
+                Some(mw) => format!("{:.1} W", f64::from(mw) / 1000.0),
+                None if power.is_charging => locale.t(Msg::FoCharging).to_string(),
+                None => locale.t(Msg::FoIdleAc).to_string(),
+            };
+            let charge = power
+                .battery_percent
+                .map_or("?".to_string(), |p| p.to_string());
+            stats.push(Stat::new(
+                locale.t(Msg::FoDraw),
+                draw,
+                locale.f(Msg::FoCharge, &[&charge]),
+                theme::CYAN,
+            ));
+        }
+        stats.push(Stat::new(
+            locale.t(Msg::FoStandby),
+            locale.f(Msg::FoStandbyValue, &[&power.modern_standby_exits_7d]),
+            locale.f(Msg::FoStandbySub, &[&power.modern_standby_entries_7d]),
+            theme::CYAN,
+        ));
+        theme::stat_row(ui, &stats);
+    }
+
+    if let Some(network) = network {
+        theme::section(ui, locale.t(Msg::FoNics), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let sockets = locale.f(Msg::FoTcp, &[&network.active_tcp_connections]);
+                theme::pill_badge(ui, &sockets, theme::CYAN);
+                if let Some(rate) = network.network_bytes_per_sec {
+                    let text = locale.f(Msg::FoThroughput, &[&human_bytes(rate as u64)]);
+                    theme::pill_badge(ui, &text, theme::CYAN);
+                }
+            });
+            ui.add_space(6.0);
+            let headers = [
+                locale.t(Msg::ColName),
+                locale.t(Msg::ColType),
+                locale.t(Msg::FoColLink),
+                locale.t(Msg::FoColErrors),
+                locale.t(Msg::FoColDiscards),
+            ];
+            let adapters = &network.adapters;
+            list(ui, "nics", locale, &headers, adapters, |ui, nic| {
+                ui.label(RichText::new(&nic.alias).strong())
+                    .on_hover_text(&nic.description);
+                ui.label(if nic.is_wireless { "Wi-Fi" } else { "Ethernet" });
+                theme::mono(ui, format!("{} Mbps", nic.link_speed_mbps));
+                theme::mono(ui, format!("{} / {}", nic.in_errors, nic.out_errors));
+                theme::mono(ui, format!("{} / {}", nic.in_discards, nic.out_discards));
+            });
+        });
+        theme::section(ui, locale.t(Msg::FoReliability), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let errors = network.disk_error_events_14d;
+                theme::pill_badge(
+                    ui,
+                    &locale.f(Msg::FoDiskErrors, &[&errors]),
+                    warn_if(errors > 0, theme::CORAL),
+                );
+                if let Some(bytes) = network.wsl_memory_bytes {
+                    let text = locale.f(Msg::FoWsl, &[&human_bytes(bytes)]);
+                    theme::pill_badge(ui, &text, theme::CYAN);
+                }
+                if let Some(cpu) = network.defender_cpu_pct {
+                    let text = format!("Microsoft Defender: CPU {cpu:.1}%");
+                    theme::pill_badge(ui, &text, theme::MUTED_DARK);
+                }
+            });
+            ui.add_space(6.0);
+            let headers = [
+                locale.t(Msg::ColName),
+                locale.t(Msg::FoColCrashes),
+                locale.t(Msg::FoColHangs),
+            ];
+            let apps = &network.app_reliability_clusters;
+            list(ui, "reliability", locale, &headers, apps, |ui, app| {
+                ui.label(RichText::new(&app.app_name).strong());
+                theme::mono(ui, app.crash_count_14d.to_string());
+                theme::mono(ui, app.hang_count_14d.to_string());
+            });
+        });
+    }
+    Some(())
 }

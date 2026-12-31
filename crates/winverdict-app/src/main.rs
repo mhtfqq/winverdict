@@ -1,13 +1,23 @@
+#![forbid(unsafe_code)]
+
+mod alerts;
+mod fixes;
+mod fonts;
 mod icon;
+mod settings;
 mod state;
 mod theme;
+#[cfg(test)]
+mod ui_tests;
 mod views;
 
 use clap::Parser;
-use std::path::PathBuf;
+use eframe::egui_wgpu;
+use settings::Settings;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use winverdict_collectors::{collect_snapshot, is_elevated};
-use winverdict_core::{AuditReport, CollectionContext, ScanProgressEvent};
+use winverdict_collectors::{collect_snapshot, is_elevated, release_own_console};
+use winverdict_core::{CollectionContext, Locale, ScanProgressEvent};
 use winverdict_engine::{
     ExportOptions, compare_reports, evaluate_snapshot, export_html, export_json, export_markdown,
 };
@@ -26,9 +36,13 @@ struct CliArgs {
     #[arg(long)]
     quick: bool,
 
-    /// Redact Windows username and computer name in exported reports.
+    /// Redact user name, computer name and account IDs in exported reports.
     #[arg(long)]
     anonymize: bool,
+
+    /// Language of exported Markdown and HTML reports: en, id or th. JSON is language-neutral.
+    #[arg(long, value_name = "LANG", default_value = "en", value_parser = parse_locale)]
+    lang: Locale,
 
     /// Export audit report as JSON to the specified file path.
     #[arg(long)]
@@ -45,6 +59,10 @@ struct CliArgs {
     /// Compare two previously exported JSON audit reports: --compare <BEFORE> <AFTER>.
     #[arg(long, num_args = 2, value_names = ["BEFORE", "AFTER"])]
     compare: Option<Vec<PathBuf>>,
+}
+
+fn parse_locale(code: &str) -> Result<Locale, String> {
+    Locale::from_code(code).ok_or_else(|| "expected en, id or th".to_string())
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -69,25 +87,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return run_headless_scan(&args);
     }
 
-    // Launch native egui/eframe Desktop GUI
+    release_own_console();
+    let settings_path = Settings::default_path();
+    let language = settings_path
+        .as_deref()
+        .map(Settings::load)
+        .unwrap_or_default()
+        .language;
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(format!(
-                "WinVerdict v{APP_VERSION} — Windows 11 Performance Auditor"
-            ))
+            .with_title(state::window_title(language))
             .with_icon(Arc::new(icon::build_app_icon()))
             .with_inner_size([1240.0, 800.0])
-            .with_min_inner_size([960.0, 620.0]),
+            // Fits a 1366x768 laptop at 125% scaling with the taskbar visible.
+            .with_min_inner_size([900.0, 520.0]),
+        wgpu_options: graphics_options(),
         ..Default::default()
     };
 
     eframe::run_native(
         "WinVerdict",
         native_options,
-        Box::new(|cc| Ok(Box::new(state::WinVerdictApp::new(cc)))),
+        Box::new(|cc| Ok(Box::new(state::WinVerdictApp::new(cc, settings_path)))),
     )?;
 
     Ok(())
+}
+
+/// Graphics settings for a small utility window: the integrated GPU and small memory blocks.
+/// The defaults wake up the discrete GPU and reserve several hundred megabytes in advance.
+fn graphics_options() -> eframe::WgpuConfiguration {
+    let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    setup.instance_descriptor.backends = wgpu::Backends::DX12 | wgpu::Backends::GL;
+    setup.power_preference = wgpu::PowerPreference::LowPower;
+    let default_descriptor = setup.device_descriptor.clone();
+    setup.device_descriptor = Arc::new(move |adapter| wgpu::DeviceDescriptor {
+        memory_hints: wgpu::MemoryHints::MemoryUsage,
+        ..default_descriptor(adapter)
+    });
+    eframe::WgpuConfiguration {
+        wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup),
+        ..Default::default()
+    }
 }
 
 fn run_headless_scan(args: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
@@ -149,6 +190,7 @@ fn run_headless_scan(args: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
 
     let opts = ExportOptions {
         anonymize: args.anonymize,
+        locale: args.lang,
     };
     if let Some(path) = &args.export_json {
         let content = export_json(&report, opts)?;
@@ -156,12 +198,12 @@ fn run_headless_scan(args: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
         println!("Exported JSON report to {}", path.display());
     }
     if let Some(path) = &args.export_md {
-        let content = export_markdown(&report, opts);
+        let content = export_markdown(&report, opts)?;
         std::fs::write(path, content)?;
         println!("Exported Markdown report to {}", path.display());
     }
     if let Some(path) = &args.export_html {
-        let content = export_html(&report, opts);
+        let content = export_html(&report, opts)?;
         std::fs::write(path, content)?;
         println!("Exported HTML report to {}", path.display());
     }
@@ -170,11 +212,11 @@ fn run_headless_scan(args: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn run_headless_compare(
-    before_path: &PathBuf,
-    after_path: &PathBuf,
+    before_path: &Path,
+    after_path: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let before: AuditReport = serde_json::from_str(&std::fs::read_to_string(before_path)?)?;
-    let after: AuditReport = serde_json::from_str(&std::fs::read_to_string(after_path)?)?;
+    let before = views::compare::load_report(before_path)?;
+    let after = views::compare::load_report(after_path)?;
     let diff = compare_reports(&before, &after);
 
     println!(
@@ -203,4 +245,17 @@ fn run_headless_compare(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_accepts_only_supported_languages() {
+        let parse = |args: &[&str]| CliArgs::try_parse_from([&["winverdict"], args].concat());
+        assert_eq!(parse(&[]).unwrap().lang, Locale::En);
+        assert_eq!(parse(&["--lang", "TH"]).unwrap().lang, Locale::Th);
+        assert!(parse(&["--lang", "fr"]).is_err());
+    }
 }
