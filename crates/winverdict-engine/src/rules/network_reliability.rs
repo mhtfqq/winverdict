@@ -1,6 +1,10 @@
 use winverdict_core::{
-    DiagnosticRule, Domain, EvidenceItem, Finding, Severity, TelemetrySnapshot, human_bytes,
+    DiagnosticRule, Domain, EvidenceItem, Finding, FindingKey, Severity, TelemetrySnapshot,
+    human_bytes,
 };
+
+/// 0.1% of all packets.
+const MAX_LOSS_RATIO: f64 = 0.001;
 
 pub struct NetworkErrorsAndLinkSpeedRule;
 
@@ -25,7 +29,14 @@ impl DiagnosticRule for NetworkErrorsAndLinkSpeedRule {
             let slow_wired =
                 !nic.is_wireless && nic.link_speed_mbps > 0 && nic.link_speed_mbps <= 100;
 
-            if total_err < 50 && total_disc < 500 && !slow_wired {
+            // Counters run since boot, so on a busy link a few hundred are irrelevant. Judge the
+            // share of all packets once enough of them were counted.
+            let packets = nic.in_packets.zip(nic.out_packets).map(|(i, o)| i + o);
+            let excessive = |count: u64, floor: u64| {
+                count >= floor
+                    && packets.is_none_or(|total| count as f64 >= total as f64 * MAX_LOSS_RATIO)
+            };
+            if !excessive(total_err, 50) && !excessive(total_disc, 500) && !slow_wired {
                 continue;
             }
 
@@ -52,17 +63,18 @@ impl DiagnosticRule for NetworkErrorsAndLinkSpeedRule {
                 ));
             }
 
-            findings.push(Finding {
-                rule_id: self.rule_id().to_string(),
-                domain: self.domain(),
-                severity: Severity::Warning,
-                title: format!("Network Interface Anomaly on {}", nic.alias),
-                summary: "Elevated NIC packet errors/discards or a degraded wired link speed causes choppy web apps, slow file transfers, and high-latency stalls often mistaken for PC lag.".to_string(),
-                evidence,
-                recommendation: "Check Ethernet cable/port quality (Cat5e/Cat6 for 1 Gbps), update your NIC/Wi-Fi driver, and verify router/switch port negotiation.".to_string(),
-                settings_deeplink: Some("ms-settings:network-status".to_string()),
-                score_impact: 10,
-            });
+            findings.push(
+                Finding::new(
+                    FindingKey::NetworkAnomaly,
+                    self.domain(),
+                    Severity::Warning,
+                    10,
+                    vec![nic.alias.clone()],
+                    evidence,
+                )
+                .with_deeplink("ms-settings:network-status")
+                .with_instance(&nic.alias),
+            );
         }
 
         findings
@@ -89,31 +101,28 @@ impl DiagnosticRule for StorageControllerErrorStormRule {
         }
 
         let severe = nr.disk_error_events_14d >= 3;
-        vec![Finding {
-            rule_id: self.rule_id().to_string(),
-            domain: self.domain(),
-            severity: if severe {
-                Severity::Critical
-            } else {
-                Severity::Warning
-            },
-            title: format!(
-                "{} Storage / NTFS I/O Error Event(s) Logged in Past 14 Days",
-                nr.disk_error_events_14d
-            ),
-            summary: "Windows System Event Log recorded disk bad-block, paging, or NVMe/SATA I/O retry errors (Event IDs 7, 51, 55, or 153). Repeated storage controller retries cause multi-second freezes and are an early sign of drive or cable degradation.".to_string(),
-            evidence: vec![EvidenceItem::event_log(
-                "System",
-                153,
-                "disk / Ntfs / stornvme",
-                nr.disk_error_events_14d,
-                None,
-                "Combined Event IDs 7, 51, 55, 153 in last 14 days",
-            )],
-            recommendation: "Back up critical files immediately, inspect full drive SMART health using your SSD vendor utility, and check SATA/M.2 seating and firmware updates.".to_string(),
-            settings_deeplink: Some("ms-settings:disksandvolumes".to_string()),
-            score_impact: if severe { 30 } else { 15 },
-        }]
+        vec![
+            Finding::new(
+                FindingKey::DiskErrors,
+                self.domain(),
+                if severe {
+                    Severity::Critical
+                } else {
+                    Severity::Warning
+                },
+                if severe { 30 } else { 15 },
+                vec![nr.disk_error_events_14d.to_string()],
+                vec![EvidenceItem::event_log(
+                    "System",
+                    153,
+                    "disk / Ntfs / stornvme",
+                    nr.disk_error_events_14d,
+                    None,
+                    "Combined Event IDs 7, 51, 55, 153 in last 14 days",
+                )],
+            )
+            .with_deeplink("ms-settings:disksandvolumes"),
+        ]
     }
 }
 
@@ -165,20 +174,17 @@ impl DiagnosticRule for ApplicationCrashStormRule {
             })
             .collect();
 
-        vec![Finding {
-            rule_id: self.rule_id().to_string(),
-            domain: self.domain(),
-            severity: Severity::Warning,
-            title: format!(
-                "Repeated Application Crash/Hang Storm Across {} App(s)",
-                storms.len()
-            ),
-            summary: "Windows recorded five or more crashes or hangs for the same executable within 14 days. Background crash-restart loops continuously trigger Windows Error Reporting (WerFault.exe) and waste CPU/disk I/O.".to_string(),
-            evidence,
-            recommendation: "Update, repair, or disable the repeatedly crashing application(s) listed above, and inspect Event Viewer > Application for the faulting module DLL.".to_string(),
-            settings_deeplink: Some("ms-settings:appsfeatures".to_string()),
-            score_impact: 12,
-        }]
+        vec![
+            Finding::new(
+                FindingKey::AppCrashes,
+                self.domain(),
+                Severity::Warning,
+                12,
+                vec![storms.len().to_string()],
+                evidence,
+            )
+            .with_deeplink("ms-settings:appsfeatures"),
+        ]
     }
 }
 
@@ -207,17 +213,19 @@ impl DiagnosticRule for WslAndDefenderPressureRule {
         {
             let share_pct = (wsl_bytes as f64 / mem.total_physical_bytes as f64) * 100.0;
             if share_pct >= 30.0 && nr.wslconfig_memory_cap.is_none() {
-                findings.push(Finding {
-                    rule_id: self.rule_id().to_string(),
-                    domain: self.domain(),
-                    severity: Severity::Advisory,
-                    title: format!(
-                        "WSL2 (vmmem) Holding {} ({share_pct:.1}% of RAM) With No .wslconfig Cap",
-                        human_bytes(wsl_bytes)
-                    ),
-                    summary: "WSL2 defaults to reserving up to 50% of host physical RAM and can retain cached Linux pages until explicitly capped or reclaimed.".to_string(),
-                    evidence: vec![
-                        EvidenceItem::metric("WSL2 Memory Footprint", share_pct, "% of RAM", Some("< 30% or capped in .wslconfig")),
+                findings.push(Finding::new(
+                    FindingKey::WslUncapped,
+                    self.domain(),
+                    Severity::Advisory,
+                    6,
+                    vec![human_bytes(wsl_bytes), format!("{share_pct:.1}")],
+                    vec![
+                        EvidenceItem::metric(
+                            "WSL2 Memory Footprint",
+                            share_pct,
+                            "% of RAM",
+                            Some("< 30% or capped in .wslconfig"),
+                        ),
                         EvidenceItem::kv("WSL2 Memory", human_bytes(wsl_bytes)),
                         EvidenceItem::kv(
                             ".wslconfig Status",
@@ -228,10 +236,7 @@ impl DiagnosticRule for WslAndDefenderPressureRule {
                             },
                         ),
                     ],
-                    recommendation: "Create %USERPROFILE%\\.wslconfig with `[wsl2]` -> `memory=8GB` (adjust to your RAM) and `[experimental]` -> `autoMemoryReclaim=gradual` to keep host Windows responsive.".to_string(),
-                    settings_deeplink: None,
-                    score_impact: 6,
-                });
+                ));
             }
         }
 
@@ -240,23 +245,23 @@ impl DiagnosticRule for WslAndDefenderPressureRule {
         let def_io = nr.defender_io_bytes_per_sec.unwrap_or(0.0);
         const TWENTY_MB: f64 = 20.0 * 1024.0 * 1024.0;
         if def_cpu >= 12.0 || def_io >= TWENTY_MB {
-            findings.push(Finding {
-                rule_id: self.rule_id().to_string(),
-                domain: self.domain(),
-                severity: Severity::Advisory,
-                title: "High Windows Defender (MsMpEng.exe) Scan Load During Audit".to_string(),
-                summary: "Microsoft Defender Antivirus generated significant CPU or disk I/O during sampling. On developer machines, real-time scanning of build artifact folders (target/, node_modules/) heavily slows compilation.".to_string(),
-                evidence: vec![
-                    EvidenceItem::metric("MsMpEng.exe CPU", def_cpu, "%", Some("< 12%")),
-                    EvidenceItem::kv(
-                        "MsMpEng.exe Disk I/O",
-                        format!("{}/s", human_bytes(def_io as u64)),
-                    ),
-                ],
-                recommendation: "Keep Defender enabled for security. For heavy code repositories, use a Windows 11 ReFS Dev Drive (which enables Defender Performance Mode safely).".to_string(),
-                settings_deeplink: Some("ms-settings:disksandvolumes".to_string()),
-                score_impact: 6,
-            });
+            findings.push(
+                Finding::new(
+                    FindingKey::DefenderLoad,
+                    self.domain(),
+                    Severity::Advisory,
+                    6,
+                    vec![],
+                    vec![
+                        EvidenceItem::metric("MsMpEng.exe CPU", def_cpu, "%", Some("< 12%")),
+                        EvidenceItem::kv(
+                            "MsMpEng.exe Disk I/O",
+                            format!("{}/s", human_bytes(def_io as u64)),
+                        ),
+                    ],
+                )
+                .with_deeplink("ms-settings:disksandvolumes"),
+            );
         }
 
         findings

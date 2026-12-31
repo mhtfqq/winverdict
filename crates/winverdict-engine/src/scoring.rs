@@ -5,6 +5,9 @@ use winverdict_core::{
     TelemetrySnapshot, VerdictBand,
 };
 
+/// Highest score of the band below "Healthy".
+const MAX_SCORE_WITH_CRITICAL: u8 = 89;
+
 /// Evaluates all diagnostic rules against a captured `TelemetrySnapshot` and
 /// computes deterministic, bounded domain & overall health scores.
 pub fn evaluate_snapshot(
@@ -70,13 +73,18 @@ pub fn evaluate_snapshot(
         });
     }
 
-    let overall_score = if active_weight_total > 0.0 {
+    // Without a single scored domain there is no evidence of health either.
+    let mut overall_score = if active_weight_total > 0.0 {
         (weighted_sum / active_weight_total)
             .round()
             .clamp(0.0, 100.0) as u8
     } else {
-        100
+        0
     };
+    // The weighted average must not call a machine "Healthy" while a critical problem is open.
+    if findings.iter().any(|f| f.severity == Severity::Critical) {
+        overall_score = overall_score.min(MAX_SCORE_WITH_CRITICAL);
+    }
 
     AuditReport {
         schema_version: SNAPSHOT_SCHEMA_VERSION,

@@ -1,4 +1,6 @@
-use winverdict_core::{DiagnosticRule, Domain, EvidenceItem, Finding, Severity, TelemetrySnapshot};
+use winverdict_core::{
+    DiagnosticRule, Domain, EvidenceItem, Finding, FindingKey, Severity, TelemetrySnapshot,
+};
 
 pub struct HighDpcInterruptLatencyRule;
 
@@ -48,17 +50,17 @@ impl DiagnosticRule for HighDpcInterruptLatencyRule {
             ));
         }
 
-        vec![Finding {
-            rule_id: self.rule_id().to_string(),
-            domain: self.domain(),
-            severity,
-            title: format!("Elevated Kernel DPC / Interrupt Overhead ({combined:.1}%)"),
-            summary: "High Deferred Procedure Call (DPC) or Interrupt Service Routine (ISR) CPU time blocks normal user-mode threads, causing audio crackling, mouse stutter, and frame-time spikes.".to_string(),
-            evidence,
-            recommendation: "Update Wi-Fi, Ethernet, GPU, audio, and chipset drivers. Inspect high-latency drivers with Windows Performance Recorder (WPR) or LatencyMon if audio/input stutter persists.".to_string(),
-            settings_deeplink: Some("ms-settings:windowsupdate".to_string()),
-            score_impact: impact,
-        }]
+        vec![
+            Finding::new(
+                FindingKey::KernelLatency,
+                self.domain(),
+                severity,
+                impact,
+                vec![format!("{combined:.1}")],
+                evidence,
+            )
+            .with_deeplink("ms-settings:windowsupdate"),
+        ]
     }
 }
 
@@ -86,6 +88,13 @@ impl DiagnosticRule for LowSystemTimerResolutionRule {
             return vec![];
         }
 
+        // Without a battery a fine timer costs next to nothing, and it is normal in games and audio.
+        let battery_present = snapshot
+            .power
+            .data
+            .as_ref()
+            .is_some_and(|p| p.battery_present);
+
         let mut evidence = vec![EvidenceItem::metric(
             "Current Global Timer Resolution",
             curr_ms,
@@ -99,17 +108,21 @@ impl DiagnosticRule for LowSystemTimerResolutionRule {
             ));
         }
 
-        vec![Finding {
-            rule_id: self.rule_id().to_string(),
-            domain: self.domain(),
-            severity: Severity::Advisory,
-            title: format!("System Timer Resolution Pinned at {curr_ms:.2} ms"),
-            summary: "An active application or background utility is requesting a sub-millisecond global Windows clock interrupt tick. While normal during active gaming or audio DAW work, leaving the timer pinned at 0.5-1.0 ms while idle prevents deeper CPU C-states and increases laptop power draw.".to_string(),
-            evidence,
-            recommendation: "Run `powercfg /energy` from an elevated terminal if you want to identify which background app (commonly browsers, RGB tools, or Electron apps) is holding the high-resolution timer request.".to_string(),
-            settings_deeplink: Some("ms-settings:powersleep".to_string()),
-            score_impact: 5,
-        }]
+        vec![
+            Finding::new(
+                FindingKey::TimerPinned,
+                self.domain(),
+                if battery_present {
+                    Severity::Advisory
+                } else {
+                    Severity::Info
+                },
+                if battery_present { 5 } else { 0 },
+                vec![format!("{curr_ms:.2}")],
+                evidence,
+            )
+            .with_deeplink("ms-settings:powersleep"),
+        ]
     }
 }
 
@@ -134,8 +147,35 @@ impl DiagnosticRule for KernelInstabilityAndWheaRule {
             + k.unexpected_shutdown_count_30d
             + k.minidump_count_30d;
 
+        let corrected = k.whea_corrected_count_30d;
         if total_incidents == 0 {
-            return vec![];
+            if corrected == 0 {
+                return vec![];
+            }
+            // The hardware repaired these on its own; they only matter as a trend.
+            let frequent = corrected >= 10;
+            return vec![
+                Finding::new(
+                    FindingKey::CorrectedHardwareErrors,
+                    self.domain(),
+                    if frequent {
+                        Severity::Warning
+                    } else {
+                        Severity::Advisory
+                    },
+                    if frequent { 10 } else { 4 },
+                    vec![corrected.to_string()],
+                    vec![EvidenceItem::event_log(
+                        "System",
+                        0,
+                        "Microsoft-Windows-WHEA-Logger",
+                        corrected,
+                        None,
+                        "Corrected hardware error(s) logged in last 30 days",
+                    )],
+                )
+                .with_deeplink("ms-settings:windowsupdate"),
+            ];
         }
 
         let critical =
@@ -149,7 +189,7 @@ impl DiagnosticRule for KernelInstabilityAndWheaRule {
                 "Microsoft-Windows-WHEA-Logger",
                 k.whea_error_count_30d,
                 None,
-                "Hardware/CPU/PCIe error(s) logged in last 30 days",
+                "Uncorrected hardware error(s) logged in last 30 days",
             ));
         }
         if k.bugcheck_count_30d > 0 {
@@ -174,7 +214,7 @@ impl DiagnosticRule for KernelInstabilityAndWheaRule {
         }
         if k.minidump_count_30d > 0 {
             evidence.push(EvidenceItem::path(
-                r"C:\Windows\Minidump",
+                r"%SystemRoot%\Minidump",
                 None,
                 format!(
                     "{} crash dump file(s) from last 30 days",
@@ -184,7 +224,7 @@ impl DiagnosticRule for KernelInstabilityAndWheaRule {
         }
         if k.live_kernel_report_count_30d > 0 {
             evidence.push(EvidenceItem::path(
-                r"C:\Windows\LiveKernelReports",
+                r"%SystemRoot%\LiveKernelReports",
                 None,
                 format!(
                     "{} live kernel dump(s) from last 30 days",
@@ -193,20 +233,20 @@ impl DiagnosticRule for KernelInstabilityAndWheaRule {
             ));
         }
 
-        vec![Finding {
-            rule_id: self.rule_id().to_string(),
-            domain: self.domain(),
-            severity: if critical {
-                Severity::Critical
-            } else {
-                Severity::Warning
-            },
-            title: "Recent Kernel Crashes, Minidumps, or Hardware Errors Detected (30 Days)".to_string(),
-            summary: "Windows recorded kernel-level crashes, unexpected power-loss restarts, or WHEA hardware error logs within the last 30 days. Repeated WHEA errors often indicate unstable CPU/RAM overclocking, PCIe link errors, or failing hardware.".to_string(),
-            evidence,
-            recommendation: "Inspect recent minidumps with WinDbg (`!analyze -v`), revert unstable CPU undervolts or aggressive RAM overclocks, and update BIOS plus chipset/GPU drivers.".to_string(),
-            settings_deeplink: Some("ms-settings:windowsupdate".to_string()),
-            score_impact: if critical { 26 } else { 14 },
-        }]
+        vec![
+            Finding::new(
+                FindingKey::KernelCrashes,
+                self.domain(),
+                if critical {
+                    Severity::Critical
+                } else {
+                    Severity::Warning
+                },
+                if critical { 26 } else { 14 },
+                vec![],
+                evidence,
+            )
+            .with_deeplink("ms-settings:windowsupdate"),
+        ]
     }
 }

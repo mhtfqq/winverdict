@@ -1,4 +1,24 @@
-use winverdict_core::{DiagnosticRule, Domain, EvidenceItem, Finding, Severity, TelemetrySnapshot};
+use winverdict_core::{
+    DiagnosticRule, Domain, EvidenceItem, Finding, FindingKey, PowerTelemetry, Severity,
+    TelemetrySnapshot,
+};
+
+const POWER_SAVER: [&str; 1] = ["a1841308-3541-4fab-bc81-f71556f20b4a"];
+/// High performance and Ultimate Performance.
+const HIGH_PERFORMANCE: [&str; 2] = [
+    "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+    "e9a42b02-d5df-448d-aa00-03f14749eb61",
+];
+
+/// Plan names are translated by Windows, so the well-known GUID decides. The name still covers
+/// duplicated plans, which get a random GUID.
+fn uses_scheme(power: &PowerTelemetry, guids: &[&str], names: &[&str]) -> bool {
+    let name = power.active_scheme_name.to_lowercase();
+    guids
+        .iter()
+        .any(|g| g.eq_ignore_ascii_case(&power.active_scheme_guid))
+        || names.iter().any(|n| name.contains(n))
+}
 
 pub struct SuboptimalPowerPlanRule;
 
@@ -16,55 +36,51 @@ impl DiagnosticRule for SuboptimalPowerPlanRule {
             return vec![];
         };
 
-        let lower = pwr.active_scheme_name.to_ascii_lowercase();
         let on_ac = pwr.on_ac_power;
-
-        let ac_power_saver = on_ac == Some(true)
-            && (lower.contains("power saver")
-                || pwr.active_scheme_guid == "a1841308-3541-4fab-bc81-f71556f20b4a");
+        let ac_power_saver =
+            on_ac == Some(true) && uses_scheme(pwr, &POWER_SAVER, &["power saver"]);
         let dc_high_perf = pwr.battery_present
             && on_ac == Some(false)
-            && (lower.contains("high performance") || lower.contains("ultimate"));
+            && uses_scheme(
+                pwr,
+                &HIGH_PERFORMANCE,
+                &["high performance", "ultimate performance"],
+            );
 
         if !ac_power_saver && !dc_high_perf {
             return vec![];
         }
 
-        let (title, summary, rec) = if ac_power_saver {
-            (
-                "Power Saver Plan Active While Plugged Into AC Power".to_string(),
-                "The Windows Power Saver scheme caps CPU turbo responsiveness and aggressively parks cores even though the machine is connected to wall power.".to_string(),
-                "Switch Windows Power Mode to Balanced or Best Performance while plugged in via Settings > System > Power & battery.".to_string(),
-            )
+        let (key, params) = if ac_power_saver {
+            (FindingKey::PowerSaverOnAc, vec![])
         } else {
             (
-                format!("{} Plan Active While Running on Battery", pwr.active_scheme_name),
-                "Running a High or Ultimate Performance plan on battery prevents deep processor idle states, rapidly draining battery and raising fan noise.".to_string(),
-                "Switch to Balanced power mode when unplugged to improve battery life and thermals.".to_string(),
+                FindingKey::PerformanceOnBattery,
+                vec![pwr.active_scheme_name.clone()],
             )
         };
 
-        vec![Finding {
-            rule_id: self.rule_id().to_string(),
-            domain: self.domain(),
-            severity: Severity::Advisory,
-            title,
-            summary,
-            evidence: vec![
-                EvidenceItem::kv("Active Power Plan", &pwr.active_scheme_name),
-                EvidenceItem::kv(
-                    "Power Source",
-                    match on_ac {
-                        Some(true) => "AC Wall Power",
-                        Some(false) => "Battery (DC)",
-                        None => "Unknown",
-                    },
-                ),
-            ],
-            recommendation: rec,
-            settings_deeplink: Some("ms-settings:powersleep".to_string()),
-            score_impact: 6,
-        }]
+        vec![
+            Finding::new(
+                key,
+                self.domain(),
+                Severity::Advisory,
+                6,
+                params,
+                vec![
+                    EvidenceItem::kv("Active Power Plan", &pwr.active_scheme_name),
+                    EvidenceItem::kv(
+                        "Power Source",
+                        match on_ac {
+                            Some(true) => "AC Wall Power",
+                            Some(false) => "Battery (DC)",
+                            None => "Unknown",
+                        },
+                    ),
+                ],
+            )
+            .with_deeplink("ms-settings:powersleep"),
+        ]
     }
 }
 
@@ -116,45 +132,42 @@ impl DiagnosticRule for BatteryHealthAndDischargeRule {
                 ));
             }
 
-            findings.push(Finding {
-                rule_id: self.rule_id().to_string(),
-                domain: self.domain(),
-                severity: if severe {
-                    Severity::Warning
-                } else {
-                    Severity::Advisory
-                },
-                title: format!("Significant Battery Capacity Wear ({health:.1}% Health Remaining)"),
-                summary: "The laptop battery retains less than 75% of its original design capacity. Degraded cells can also trigger aggressive OEM firmware power throttling under peak load.".to_string(),
-                evidence,
-                recommendation: "Check OEM battery charge-limit settings (e.g., 80% cap when mostly plugged in) and consider replacing the battery if runtime or sudden power drops affect daily work.".to_string(),
-                settings_deeplink: Some("ms-settings:batterysaver".to_string()),
-                score_impact: if severe { 14 } else { 8 },
-            });
+            findings.push(
+                Finding::new(
+                    FindingKey::BatteryWear,
+                    self.domain(),
+                    if severe {
+                        Severity::Warning
+                    } else {
+                        Severity::Advisory
+                    },
+                    if severe { 14 } else { 8 },
+                    vec![format!("{health:.1}")],
+                    evidence,
+                )
+                .with_deeplink("ms-settings:batterysaver"),
+            );
         }
 
         if let Some(rate_mw) = pwr.discharge_rate_mw
             && rate_mw >= 18_000
         {
-            findings.push(Finding {
-                rule_id: self.rule_id().to_string(),
-                domain: self.domain(),
-                severity: Severity::Warning,
-                title: format!(
-                    "High Battery Discharge Rate Detected ({:.1} W)",
-                    rate_mw as f64 / 1000.0
-                ),
-                summary: "The system is drawing over 18 W from the battery during inspection, pointing to an active discrete GPU wake, high screen brightness, or runaway background CPU task.".to_string(),
-                evidence: vec![EvidenceItem::metric(
-                    "Live Discharge Rate",
-                    rate_mw as f64 / 1000.0,
-                    "W",
-                    Some("< 18.0 W idle/light work"),
-                )],
-                recommendation: "Inspect the Live Process Profiler for active background CPU/GPU users and check whether an app is keeping a discrete GPU awake on battery.".to_string(),
-                settings_deeplink: Some("ms-settings:batterysaver-usagedetails".to_string()),
-                score_impact: 10,
-            });
+            findings.push(
+                Finding::new(
+                    FindingKey::BatteryDischarge,
+                    self.domain(),
+                    Severity::Warning,
+                    10,
+                    vec![format!("{:.1}", rate_mw as f64 / 1000.0)],
+                    vec![EvidenceItem::metric(
+                        "Live Discharge Rate",
+                        rate_mw as f64 / 1000.0,
+                        "W",
+                        Some("< 18.0 W idle/light work"),
+                    )],
+                )
+                .with_deeplink("ms-settings:batterysaver-usagedetails"),
+            );
         }
 
         findings
@@ -203,19 +216,16 @@ impl DiagnosticRule for ModernStandbyChurnRule {
             ));
         }
 
-        vec![Finding {
-            rule_id: self.rule_id().to_string(),
-            domain: self.domain(),
-            severity: Severity::Advisory,
-            title: format!(
-                "Frequent Modern Standby (S0ix) Wake Churn ({} Exits in 7 Days)",
-                pwr.modern_standby_exits_7d
-            ),
-            summary: "Your laptop exited Modern Standby frequently over the past week, a common driver of warm-bag battery drain on Windows 11 laptops.".to_string(),
-            evidence,
-            recommendation: "Run `powercfg /sleepstudy` from an elevated terminal to inspect which driver or wake timer is interrupting sleep, or use Hibernate for long travel periods.".to_string(),
-            settings_deeplink: Some("ms-settings:powersleep".to_string()),
-            score_impact: 6,
-        }]
+        vec![
+            Finding::new(
+                FindingKey::StandbyChurn,
+                self.domain(),
+                Severity::Advisory,
+                6,
+                vec![pwr.modern_standby_exits_7d.to_string()],
+                evidence,
+            )
+            .with_deeplink("ms-settings:powersleep"),
+        ]
     }
 }

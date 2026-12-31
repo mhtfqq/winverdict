@@ -1,6 +1,16 @@
+use chrono::{DateTime, TimeDelta, Utc};
+use std::collections::BTreeMap;
 use winverdict_core::{
-    DiagnosticRule, Domain, EvidenceItem, Finding, Severity, TelemetrySnapshot, human_duration_ms,
+    BootDegradationEvent, DiagnosticRule, Domain, EvidenceItem, Finding, FindingKey, Severity,
+    TelemetrySnapshot, human_duration_ms,
 };
+
+/// Event records older than this describe a configuration that has probably changed since.
+const MAX_RECORD_AGE_DAYS: i64 = 30;
+
+fn is_recent(timestamp: Option<DateTime<Utc>>, snapshot: &TelemetrySnapshot) -> bool {
+    timestamp.is_none_or(|t| snapshot.captured_at - t <= TimeDelta::days(MAX_RECORD_AGE_DAYS))
+}
 
 pub struct SlowBootDurationRule;
 
@@ -21,7 +31,7 @@ impl DiagnosticRule for SlowBootDurationRule {
             return vec![];
         };
 
-        if total_ms <= 30_000 {
+        if total_ms <= 30_000 || !is_recent(boot.last_boot_time, snapshot) {
             return vec![];
         }
 
@@ -54,17 +64,17 @@ impl DiagnosticRule for SlowBootDurationRule {
             ));
         }
 
-        vec![Finding {
-            rule_id: self.rule_id().to_string(),
-            domain: self.domain(),
-            severity,
-            title: format!("Slow Windows Boot Detected ({})", human_duration_ms(total_ms)),
-            summary: "Windows recorded a prolonged startup duration in the Diagnostics-Performance Event Log. Extended boot times are typically caused by heavy startup applications, auto-start services, or slow storage initialization.".to_string(),
-            evidence,
-            recommendation: "Review high-impact startup apps in Windows Settings > Apps > Startup and inspect the Boot Forensics tab for specific Event ID 101 culprits.".to_string(),
-            settings_deeplink: Some("ms-settings:startupapps".to_string()),
-            score_impact: impact,
-        }]
+        vec![
+            Finding::new(
+                FindingKey::SlowBoot,
+                self.domain(),
+                severity,
+                impact,
+                vec![human_duration_ms(total_ms)],
+                evidence,
+            )
+            .with_deeplink("ms-settings:startupapps"),
+        ]
     }
 }
 
@@ -84,11 +94,19 @@ impl DiagnosticRule for BootDegradationCulpritsRule {
             return vec![];
         };
 
-        let culprits: Vec<_> = boot
-            .boot_degradations
-            .iter()
-            .filter(|e| e.degradation_ms >= 1_500)
-            .collect();
+        // The same application is logged on every slow boot, so keep its worst record only.
+        let mut worst: BTreeMap<String, &BootDegradationEvent> = BTreeMap::new();
+        for event in &boot.boot_degradations {
+            if event.degradation_ms < 1_500 || !is_recent(event.timestamp, snapshot) {
+                continue;
+            }
+            let slot = worst.entry(event.name.to_lowercase()).or_insert(event);
+            if event.degradation_ms > slot.degradation_ms {
+                *slot = event;
+            }
+        }
+        let mut culprits: Vec<_> = worst.into_values().collect();
+        culprits.sort_by_key(|c| std::cmp::Reverse(c.degradation_ms));
 
         if culprits.is_empty() {
             return vec![];
@@ -115,23 +133,17 @@ impl DiagnosticRule for BootDegradationCulpritsRule {
             })
             .collect();
 
-        vec![Finding {
-            rule_id: self.rule_id().to_string(),
-            domain: self.domain(),
-            severity: Severity::Warning,
-            title: format!(
-                "{} Application(s) Measurably Delayed Windows Boot",
-                culprits.len()
-            ),
-            summary: format!(
-                "Windows Diagnostics-Performance (Event ID 101) logged concrete startup delays up to +{} caused by individual applications launching at boot.",
-                human_duration_ms(max_deg)
-            ),
-            evidence,
-            recommendation: "Disable non-essential applications listed above from launching automatically at sign-in, or switch them to manual launch.".to_string(),
-            settings_deeplink: Some("ms-settings:startupapps".to_string()),
-            score_impact: 12,
-        }]
+        vec![
+            Finding::new(
+                FindingKey::BootCulprits,
+                self.domain(),
+                Severity::Warning,
+                12,
+                vec![culprits.len().to_string(), human_duration_ms(max_deg)],
+                evidence,
+            )
+            .with_deeplink("ms-settings:startupapps"),
+        ]
     }
 }
 
@@ -186,17 +198,17 @@ impl DiagnosticRule for ExcessiveStartupFootprintRule {
             ));
         }
 
-        vec![Finding {
-            rule_id: self.rule_id().to_string(),
-            domain: self.domain(),
-            severity,
-            title: "High Startup & Auto-Start Service Footprint".to_string(),
-            summary: "A large number of applications and third-party services start automatically with Windows, increasing post-login CPU/disk contention and baseline RAM consumption.".to_string(),
-            evidence,
-            recommendation: "Audit the Startup & Persistence Forensics tab and disable apps you do not need immediately after signing in. Avoid disabling unfamiliar security or hardware driver services.".to_string(),
-            settings_deeplink: Some("ms-settings:startupapps".to_string()),
-            score_impact: impact,
-        }]
+        vec![
+            Finding::new(
+                FindingKey::StartupFootprint,
+                self.domain(),
+                severity,
+                impact,
+                vec![],
+                evidence,
+            )
+            .with_deeplink("ms-settings:startupapps"),
+        ]
     }
 }
 
@@ -247,19 +259,13 @@ impl DiagnosticRule for FrequentScheduledTasksRule {
             })
             .collect();
 
-        vec![Finding {
-            rule_id: self.rule_id().to_string(),
-            domain: self.domain(),
-            severity: Severity::Advisory,
-            title: format!(
-                "{} High-Frequency Background Scheduled Task(s) Detected",
-                frequent.len()
-            ),
-            summary: "Enabled third-party scheduled tasks repeating every 15 minutes or less wake CPU cores periodically and can trigger background updater or telemetry bursts.".to_string(),
+        vec![Finding::new(
+            FindingKey::FrequentTasks,
+            self.domain(),
+            Severity::Advisory,
+            5,
+            vec![frequent.len().to_string()],
             evidence,
-            recommendation: "Inspect these tasks in Windows Task Scheduler (taskschd.msc) and disable or lengthen intervals for non-essential third-party updaters.".to_string(),
-            settings_deeplink: None,
-            score_impact: 5,
-        }]
+        )]
     }
 }

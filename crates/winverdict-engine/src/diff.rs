@@ -1,218 +1,118 @@
-use std::collections::BTreeSet;
-use winverdict_core::{AuditReport, Domain, FindingDelta, MetricDelta, SnapshotDiff};
+use winverdict_core::{
+    AuditReport, Domain, Finding, Locale, MetricDelta, MetricKind, SnapshotDiff, StorageTelemetry,
+};
+
+/// Developer caches that only a full scan measures.
+const FULL_SCAN_BUCKETS: [&str; 3] = ["npm Cache", "pip Cache", "Cargo Registry Cache"];
+
+/// Safe-to-clean bytes. Without `include_full_scan` the value is comparable between scan modes.
+pub(crate) fn reclaimable_bytes(storage: &StorageTelemetry, include_full_scan: bool) -> u64 {
+    storage
+        .reclaimable_buckets
+        .iter()
+        .filter(|b| b.safe_to_clean)
+        .filter(|b| include_full_scan || !FULL_SCAN_BUCKETS.contains(&b.category.as_str()))
+        .map(|b| b.total_bytes)
+        .sum()
+}
+
+/// Whether two findings describe the same problem. Titles contain measurements that change with
+/// every scan, so only stable keys are compared.
+fn is_same_problem(a: &Finding, b: &Finding) -> bool {
+    if a.variant.is_empty() || b.variant.is_empty() {
+        // Snapshots written before 1.1 have no variant or instance.
+        a.rule_id == b.rule_id
+    } else {
+        a.variant == b.variant && a.instance == b.instance
+    }
+}
+
+/// Findings of `list` that do, or do not, also occur in `other`.
+fn select(list: &[Finding], other: &[Finding], present: bool) -> Vec<Finding> {
+    list.iter()
+        .filter(|f| other.iter().any(|o| is_same_problem(f, o)) == present)
+        .cloned()
+        .collect()
+}
 
 /// Compares a baseline `AuditReport` against a newer target `AuditReport`
 /// to measure concrete before-and-after improvements or regressions.
 pub fn compare_reports(baseline: &AuditReport, target: &AuditReport) -> SnapshotDiff {
-    let domain_score_deltas = Domain::ALL
-        .iter()
-        .map(|&domain| {
-            let before = baseline
-                .domain_scores
-                .iter()
-                .find(|d| d.domain == domain)
-                .and_then(|d| d.score);
-            let after = target
-                .domain_scores
-                .iter()
-                .find(|d| d.domain == domain)
-                .and_then(|d| d.score);
-            (domain, before, after)
-        })
-        .collect();
-
-    let base_keys: BTreeSet<(&str, &str)> = baseline
-        .findings
-        .iter()
-        .map(|f| (f.rule_id.as_str(), f.title.as_str()))
-        .collect();
-    let target_keys: BTreeSet<(&str, &str)> = target
-        .findings
-        .iter()
-        .map(|f| (f.rule_id.as_str(), f.title.as_str()))
-        .collect();
-
-    let resolved_findings = baseline
-        .findings
-        .iter()
-        .filter(|f| !target_keys.contains(&(f.rule_id.as_str(), f.title.as_str())))
-        .map(|f| FindingDelta {
-            rule_id: f.rule_id.clone(),
-            domain: f.domain,
-            severity: f.severity,
-            title: f.title.clone(),
-        })
-        .collect();
-
-    let new_findings = target
-        .findings
-        .iter()
-        .filter(|f| !base_keys.contains(&(f.rule_id.as_str(), f.title.as_str())))
-        .map(|f| FindingDelta {
-            rule_id: f.rule_id.clone(),
-            domain: f.domain,
-            severity: f.severity,
-            title: f.title.clone(),
-        })
-        .collect();
-
-    let persisting_findings = target
-        .findings
-        .iter()
-        .filter(|f| base_keys.contains(&(f.rule_id.as_str(), f.title.as_str())))
-        .map(|f| FindingDelta {
-            rule_id: f.rule_id.clone(),
-            domain: f.domain,
-            severity: f.severity,
-            title: f.title.clone(),
-        })
-        .collect();
-
-    let mut metric_deltas = Vec::new();
-
-    // Boot duration delta
-    if let (Some(b), Some(t)) = (
-        baseline
-            .snapshot
-            .boot
-            .data
-            .as_ref()
-            .and_then(|x| x.last_boot_total_ms),
-        target
-            .snapshot
-            .boot
-            .data
-            .as_ref()
-            .and_then(|x| x.last_boot_total_ms),
-    ) {
-        metric_deltas.push(MetricDelta {
-            label: "Boot Duration".to_string(),
-            unit: "s".to_string(),
-            before: b as f64 / 1000.0,
-            after: t as f64 / 1000.0,
-            lower_is_better: true,
-        });
-    }
-
-    // Enabled startup items delta
-    if let (Some(b), Some(t)) = (
-        baseline.snapshot.boot.data.as_ref(),
-        target.snapshot.boot.data.as_ref(),
-    ) {
-        let b_cnt = b.startup_items.iter().filter(|s| s.enabled).count();
-        let t_cnt = t.startup_items.iter().filter(|s| s.enabled).count();
-        metric_deltas.push(MetricDelta {
-            label: "Enabled Startup Items".to_string(),
-            unit: "items".to_string(),
-            before: b_cnt as f64,
-            after: t_cnt as f64,
-            lower_is_better: true,
-        });
-    }
-
-    // Memory commit & hard page faults delta
-    if let (Some(b), Some(t)) = (
-        baseline.snapshot.memory.data.as_ref(),
-        target.snapshot.memory.data.as_ref(),
-    ) {
-        if b.commit_limit_bytes > 0 && t.commit_limit_bytes > 0 {
-            metric_deltas.push(MetricDelta {
-                label: "Commit Charge".to_string(),
-                unit: "%".to_string(),
-                before: (b.commit_total_bytes as f64 / b.commit_limit_bytes as f64) * 100.0,
-                after: (t.commit_total_bytes as f64 / t.commit_limit_bytes as f64) * 100.0,
-                lower_is_better: true,
-            });
-        }
-        if let (Some(br), Some(tr)) = (b.page_reads_per_sec, t.page_reads_per_sec) {
-            metric_deltas.push(MetricDelta {
-                label: "Hard Page Faults".to_string(),
-                unit: "/s".to_string(),
-                before: br,
-                after: tr,
-                lower_is_better: true,
-            });
-        }
-    }
-
-    // Reclaimable storage delta
-    if let (Some(b), Some(t)) = (
-        baseline.snapshot.storage.data.as_ref(),
-        target.snapshot.storage.data.as_ref(),
-    ) {
-        let gb = 1024.0 * 1024.0 * 1024.0;
-        let b_gb = b
-            .reclaimable_buckets
+    let score = |report: &AuditReport, domain| {
+        report
+            .domain_scores
             .iter()
-            .filter(|x| x.safe_to_clean)
-            .map(|x| x.total_bytes)
-            .sum::<u64>() as f64
-            / gb;
-        let t_gb = t
-            .reclaimable_buckets
-            .iter()
-            .filter(|x| x.safe_to_clean)
-            .map(|x| x.total_bytes)
-            .sum::<u64>() as f64
-            / gb;
-        metric_deltas.push(MetricDelta {
-            label: "Reclaimable Cache/Temp".to_string(),
-            unit: "GB".to_string(),
-            before: b_gb,
-            after: t_gb,
-            lower_is_better: true,
-        });
-    }
-
-    // Kernel DPC + Interrupt overhead delta (v0.2)
-    if let (Some(b), Some(t)) = (
-        baseline.snapshot.kernel.data.as_ref(),
-        target.snapshot.kernel.data.as_ref(),
-    ) {
-        if let (Some(bd), Some(td)) = (b.dpc_time_pct, t.dpc_time_pct) {
-            metric_deltas.push(MetricDelta {
-                label: "Kernel DPC + ISR Overhead".to_string(),
-                unit: "%".to_string(),
-                before: bd + b.interrupt_time_pct.unwrap_or(0.0),
-                after: td + t.interrupt_time_pct.unwrap_or(0.0),
-                lower_is_better: true,
-            });
-        }
-        if let (Some(bt), Some(tt)) = (b.timer_current_res_ms, t.timer_current_res_ms) {
-            metric_deltas.push(MetricDelta {
-                label: "System Timer Resolution".to_string(),
-                unit: "ms".to_string(),
-                before: bt,
-                after: tt,
-                lower_is_better: false,
-            });
-        }
-    }
-
-    // Battery health delta (v0.2)
-    if let (Some(b), Some(t)) = (
-        baseline.snapshot.power.data.as_ref(),
-        target.snapshot.power.data.as_ref(),
-    ) && let (Some(bh), Some(th)) = (b.health_pct, t.health_pct)
-    {
-        metric_deltas.push(MetricDelta {
-            label: "Battery Health".to_string(),
-            unit: "%".to_string(),
-            before: bh,
-            after: th,
-            lower_is_better: false,
-        });
-    }
+            .find(|d| d.domain == domain)
+            .and_then(|d| d.score)
+    };
 
     SnapshotDiff {
         baseline_captured_at: baseline.captured_at,
         target_captured_at: target.captured_at,
         overall_score_before: baseline.overall_score,
         overall_score_after: target.overall_score,
-        domain_score_deltas,
-        resolved_findings,
-        new_findings,
-        persisting_findings,
-        metric_deltas,
+        domain_score_deltas: Domain::ALL
+            .iter()
+            .map(|&d| (d, score(baseline, d), score(target, d)))
+            .collect(),
+        resolved_findings: select(&baseline.findings, &target.findings, false),
+        new_findings: select(&target.findings, &baseline.findings, false),
+        persisting_findings: select(&target.findings, &baseline.findings, true),
+        metric_deltas: metric_deltas(baseline, target),
     }
+}
+
+fn metric_deltas(baseline: &AuditReport, target: &AuditReport) -> Vec<MetricDelta> {
+    // `None` in snapshots written before 1.1, where the scan mode is unknown.
+    let same_mode = baseline.snapshot.quick_mode.is_some()
+        && baseline.snapshot.quick_mode == target.snapshot.quick_mode;
+
+    let mut deltas = Vec::new();
+    let mut add = |kind: MetricKind,
+                   unit: &str,
+                   lower_is_better: bool,
+                   value: &dyn Fn(&AuditReport) -> Option<f64>| {
+        if let (Some(before), Some(after)) = (value(baseline), value(target)) {
+            deltas.push(MetricDelta {
+                kind,
+                label: Locale::En.metric(kind).to_string(),
+                unit: unit.to_string(),
+                before,
+                after,
+                lower_is_better,
+            });
+        }
+    };
+
+    add(MetricKind::BootDuration, "s", true, &|r| {
+        let ms = r.snapshot.boot.data.as_ref()?.last_boot_total_ms?;
+        Some(ms as f64 / 1000.0)
+    });
+    add(MetricKind::EnabledStartupItems, "items", true, &|r| {
+        let boot = r.snapshot.boot.data.as_ref()?;
+        Some(boot.startup_items.iter().filter(|s| s.enabled).count() as f64)
+    });
+    add(MetricKind::CommitCharge, "%", true, &|r| {
+        let mem = r.snapshot.memory.data.as_ref()?;
+        (mem.commit_limit_bytes > 0)
+            .then_some(mem.commit_total_bytes as f64 / mem.commit_limit_bytes as f64 * 100.0)
+    });
+    add(MetricKind::HardPageFaults, "/s", true, &|r| {
+        r.snapshot.memory.data.as_ref()?.page_reads_per_sec
+    });
+    add(MetricKind::ReclaimableStorage, "GB", true, &|r| {
+        let bytes = reclaimable_bytes(r.snapshot.storage.data.as_ref()?, same_mode);
+        Some(bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    });
+    add(MetricKind::KernelLatency, "%", true, &|r| {
+        let kernel = r.snapshot.kernel.data.as_ref()?;
+        Some(kernel.dpc_time_pct? + kernel.interrupt_time_pct.unwrap_or(0.0))
+    });
+    add(MetricKind::TimerResolution, "ms", false, &|r| {
+        r.snapshot.kernel.data.as_ref()?.timer_current_res_ms
+    });
+    add(MetricKind::BatteryHealth, "%", false, &|r| {
+        r.snapshot.power.data.as_ref()?.health_pct
+    });
+    deltas
 }

@@ -6,11 +6,26 @@ pub mod memory;
 pub mod network_reliability;
 pub mod power;
 pub mod process;
+pub mod shell;
 pub mod storage;
 
 use winverdict_core::DiagnosticRule;
 
-/// Returns all built-in deterministic diagnostic rules across all 9 domains (v0.2).
+/// Kernel pseudo-processes and virtual machine workers whose counters do not describe an
+/// application: they are legitimately huge and are covered by dedicated rules.
+fn is_system_process(pid: u32, name: &str) -> bool {
+    const NAMES: [&str; 5] = [
+        "system",
+        "secure system",
+        "registry",
+        "memory compression",
+        "memcompression",
+    ];
+    let name = name.to_ascii_lowercase();
+    pid <= 4 || NAMES.contains(&name.as_str()) || name.starts_with("vmmem")
+}
+
+/// Returns all built-in deterministic diagnostic rules across all 9 domains.
 pub fn all_rules() -> Vec<Box<dyn DiagnosticRule>> {
     vec![
         // Domain 1: Boot, Startup & Persistence
@@ -18,6 +33,7 @@ pub fn all_rules() -> Vec<Box<dyn DiagnosticRule>> {
         Box::new(boot::BootDegradationCulpritsRule),
         Box::new(boot::ExcessiveStartupFootprintRule),
         Box::new(boot::FrequentScheduledTasksRule),
+        Box::new(shell::ShellExtensionFootprintRule),
         // Domain 2: CPU, Topology & Throttling
         Box::new(cpu::CpuFrequencyThrottlingRule),
         Box::new(cpu::CpuQueueContentionRule),

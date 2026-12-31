@@ -1,22 +1,28 @@
 use chrono::Utc;
+use std::collections::BTreeSet;
 use winverdict_core::{
-    AppReliabilityCluster, BootDegradationEvent, BootTelemetry, CpuTelemetry, DisplayModeInfo,
-    GpuAdapterInfo, GpuTelemetry, KernelTelemetry, MemoryDimmInfo, MemoryTelemetry,
-    NetworkAdapterInfo, NetworkReliabilityTelemetry, PhysicalDriveInfo, PowerTelemetry,
-    PrivilegeLevel, ProbeOutcome, ProbeStatus, ProcessResourceOutlier, ProcessSample,
-    ProcessTelemetry, ReclaimableBucket, SNAPSHOT_SCHEMA_VERSION, ScheduledTaskEntry, ServiceEntry,
-    Severity, StartupItem, StartupSource, StorageTelemetry, SystemIdentity, TelemetrySnapshot,
-    VolumeInfo,
+    AppReliabilityCluster, AuditReport, BootDegradationEvent, BootTelemetry, CpuTelemetry,
+    DisplayModeInfo, Finding, FindingKey, GpuAdapterInfo, GpuTelemetry, KernelTelemetry, Locale,
+    MemoryDimmInfo, MemoryTelemetry, MetricKind, NetworkAdapterInfo, NetworkReliabilityTelemetry,
+    PhysicalDriveInfo, PowerTelemetry, PrivilegeLevel, ProbeOutcome, ProbeStatus,
+    ProcessResourceOutlier, ProcessSample, ProcessTelemetry, ReclaimableBucket,
+    SNAPSHOT_SCHEMA_VERSION, ScheduledTaskEntry, ServiceEntry, Severity, ShellExtensionEntry,
+    ShellExtensionKind, StartupItem, StartupSource, StorageTelemetry, SystemIdentity,
+    TelemetrySnapshot, VerdictBand, VolumeInfo,
 };
 use winverdict_engine::{
-    ExportOptions, compare_reports, evaluate_snapshot, export_html, export_json, export_markdown,
+    ExportOptions, HistoryEntry, HistoryStore, compare_reports, evaluate_snapshot, export_html,
+    export_json, export_markdown, summary_markdown,
 };
+
+const GB: u64 = 1024 * 1024 * 1024;
 
 fn healthy_snapshot() -> TelemetrySnapshot {
     TelemetrySnapshot {
         schema_version: SNAPSHOT_SCHEMA_VERSION,
         captured_at: Utc::now(),
         elevated: true,
+        quick_mode: Some(true),
         system: SystemIdentity {
             computer_name: "DEV-WORKSTATION".to_string(),
             username: "alex_dev".to_string(),
@@ -40,6 +46,7 @@ fn healthy_snapshot() -> TelemetrySnapshot {
                 }],
                 third_party_auto_services: vec![],
                 scheduled_tasks: vec![],
+                shell_extensions: vec![],
             },
             120,
             PrivilegeLevel::Standard,
@@ -55,6 +62,7 @@ fn healthy_snapshot() -> TelemetrySnapshot {
                 current_mhz: Some(4500),
                 max_mhz: Some(4500),
                 mhz_limit: Some(4500),
+                worst_core_limit_pct: None,
                 utilization_pct: Some(5.2),
                 pct_max_frequency: Some(100.0),
                 processor_queue_length: Some(1.0),
@@ -147,6 +155,7 @@ fn healthy_snapshot() -> TelemetrySnapshot {
                     incurs_seek_penalty: Some(false),
                     trim_supported: Some(true),
                     temperature_celsius: Some(41),
+                    temperature_needs_admin: false,
                     avg_read_latency_ms: Some(0.4),
                     avg_write_latency_ms: Some(0.5),
                     avg_queue_length: Some(0.1),
@@ -175,6 +184,7 @@ fn healthy_snapshot() -> TelemetrySnapshot {
                 timer_current_res_ms: Some(15.625),
                 loaded_driver_count: 195,
                 whea_error_count_30d: 0,
+                whea_corrected_count_30d: 0,
                 unexpected_shutdown_count_30d: 0,
                 bugcheck_count_30d: 0,
                 minidump_count_30d: 0,
@@ -236,6 +246,8 @@ fn healthy_snapshot() -> TelemetrySnapshot {
                     in_discards: 0,
                     out_errors: 0,
                     out_discards: 0,
+                    in_packets: Some(9_000_000),
+                    out_packets: Some(4_000_000),
                 }],
                 active_tcp_connections: 34,
                 network_bytes_per_sec: Some(45_000.0),
@@ -426,18 +438,474 @@ fn v01_snapshot_without_v02_fields_deserializes_cleanly() {
 
 #[test]
 fn exporters_anonymize_username_and_computer_name() {
-    let report = evaluate_snapshot(healthy_snapshot(), "0.2.0");
-    let opts = ExportOptions { anonymize: true };
+    let mut snapshot = healthy_snapshot();
+    let boot = snapshot.boot.data.as_mut().unwrap();
+    // Differs in case from the reported name, and an 8.3 short name.
+    boot.startup_items[0].command =
+        r#""C:\Users\Alex_Dev\app.exe" --log C:\Users\ALEX_D~1\log"#.to_string();
+    snapshot.storage.data.as_mut().unwrap().volumes[0].label = "ALEX_DEV".to_string();
+    snapshot.storage.data.as_mut().unwrap().reclaimable_buckets[0].total_bytes = 9 * GB;
+    let report = evaluate_snapshot(snapshot, "1.1.0");
 
-    let md = export_markdown(&report, opts);
-    assert!(!md.contains("alex_dev"));
-    assert!(!md.contains("DEV-WORKSTATION"));
-    assert!(md.contains("<COMPUTER>"));
+    let assert_clean = |text: &str| {
+        let lower = text.to_lowercase();
+        for secret in ["alex_d", "dev-workstation"] {
+            assert!(!lower.contains(secret), "{secret} leaked:\n{text}");
+        }
+    };
+    for locale in Locale::ALL {
+        let opts = ExportOptions {
+            anonymize: true,
+            locale,
+        };
+        let md = export_markdown(&report, opts).unwrap();
+        assert_clean(&md);
+        assert!(md.contains("`<COMPUTER>`"));
+        assert!(md.contains(r"C:\Users\<USER>\AppData"));
 
-    let html = export_html(&report, opts);
-    assert!(!html.contains("alex_dev"));
+        let html = export_html(&report, opts).unwrap();
+        assert_clean(&html);
+        assert!(html.contains(r"C:\Users\&lt;USER&gt;\AppData"));
+        assert!(!html.contains("<USER>"));
 
-    let json = export_json(&report, opts).unwrap();
-    assert!(!json.contains("alex_dev"));
-    assert!(!json.contains("DEV-WORKSTATION"));
+        assert_clean(&summary_markdown(&report, locale).unwrap());
+        let json = export_json(&report, opts).unwrap();
+        assert_clean(&json);
+        let parsed: AuditReport = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.findings.len(), report.findings.len());
+    }
+}
+
+#[test]
+fn anonymized_reports_stay_readable_for_unfortunate_user_names() {
+    // Every one of these is also an enum value or key somewhere in the report.
+    for name in [
+        "storage", "healthy", "ok", "process", "standard", "BOOT-001",
+    ] {
+        let mut snapshot = healthy_snapshot();
+        snapshot.system.username = name.to_string();
+        snapshot.boot.data.as_mut().unwrap().last_boot_total_ms = Some(45_000);
+        let report = evaluate_snapshot(snapshot, "1.1.0");
+        let opts = ExportOptions {
+            anonymize: true,
+            ..Default::default()
+        };
+        let parsed: AuditReport =
+            serde_json::from_str(&export_json(&report, opts).unwrap()).unwrap();
+        assert_eq!(parsed.findings[0].rule_id, "BOOT-001");
+        assert_eq!(parsed.snapshot.system.username, "<USER>");
+    }
+}
+
+#[test]
+fn reports_are_localized_but_json_and_diff_are_not() {
+    let mut snapshot = healthy_snapshot();
+    snapshot.boot.data.as_mut().unwrap().last_boot_total_ms = Some(45_000);
+    let report = evaluate_snapshot(snapshot, "1.1.0");
+    let export = |locale| {
+        let opts = ExportOptions {
+            anonymize: false,
+            locale,
+        };
+        (
+            export_markdown(&report, opts).unwrap(),
+            export_html(&report, opts).unwrap(),
+            export_json(&report, opts).unwrap(),
+        )
+    };
+    let [en, id, th] = Locale::ALL.map(export);
+    assert!(en.0.contains("Slow Windows Boot Detected (45.0"));
+    assert!(id.0.contains("Boot Windows Lambat Terdeteksi (45.0"));
+    assert!(th.0.contains("Windows เริ่มระบบช้า"));
+    assert!(!th.0.contains("Overall Verdict") && !th.0.contains("Recommendation"));
+    assert!(en.1.contains("lang=\"en\"") && th.1.contains("lang=\"th\""));
+    for text in [&en.0, &id.0, &th.0] {
+        assert!(text.contains("`BOOT-001`"));
+    }
+    assert_eq!(en.2, id.2);
+    assert_eq!(en.2, th.2);
+}
+
+#[test]
+fn markdown_escapes_syntax_from_collected_data() {
+    let mut snapshot = healthy_snapshot();
+    snapshot.boot.note = Some("a|b\n<script>".to_string());
+    snapshot.boot.status = ProbeStatus::Partial;
+    let report = evaluate_snapshot(snapshot, "1.1.0");
+    let md = export_markdown(&report, ExportOptions::default()).unwrap();
+    assert!(md.contains(r"a\|b \<script>"));
+    let html = export_html(&report, ExportOptions::default()).unwrap();
+    assert!(!html.contains("<script>"));
+}
+
+fn finding<'a>(report: &'a AuditReport, variant: &str) -> Option<&'a Finding> {
+    report.findings.iter().find(|f| f.variant == variant)
+}
+
+fn shell_ext(kind: ShellExtensionKind, n: usize) -> ShellExtensionEntry {
+    ShellExtensionEntry {
+        kind,
+        name: format!("Ext{n}"),
+        clsid: format!("{{{n:08}-0000-0000-0000-000000000000}}"),
+        scopes: vec!["*".to_string()],
+        dll_path: Some(format!(r"C:\Program Files\Ext{n}\ext.dll")),
+        vendor: Some("Vendor Inc.".to_string()),
+        third_party: true,
+        dll_missing: false,
+    }
+}
+
+#[test]
+fn shell_extension_rule_covers_footprint_overlays_and_orphans() {
+    let evaluate = |extensions: Vec<ShellExtensionEntry>| {
+        let mut snapshot = healthy_snapshot();
+        snapshot.boot.data.as_mut().unwrap().shell_extensions = extensions;
+        evaluate_snapshot(snapshot, "1.1.0")
+    };
+    let menus = |count| (0..count).map(|n| shell_ext(ShellExtensionKind::ContextMenu, n));
+    let overlays = |count| (0..count).map(|n| shell_ext(ShellExtensionKind::IconOverlay, n));
+
+    assert!(
+        evaluate(menus(9).chain(overlays(15)).collect())
+            .findings
+            .is_empty()
+    );
+
+    let report = evaluate(menus(10).chain(overlays(16)).collect());
+    let menu = finding(&report, "SHELL-001/footprint").unwrap();
+    assert_eq!(
+        (menu.severity, menu.rule_id.as_str()),
+        (Severity::Advisory, "SHELL-001")
+    );
+    assert_eq!(menu.params, ["10"]);
+    assert!(finding(&report, "SHELL-001/overlay_slots").is_some());
+
+    // Handlers shipped with Windows never count as third-party load.
+    let microsoft = menus(30).map(|mut e| {
+        e.third_party = false;
+        e
+    });
+    assert!(evaluate(microsoft.collect()).findings.is_empty());
+
+    let mut orphan = shell_ext(ShellExtensionKind::ContextMenu, 1);
+    orphan.dll_missing = true;
+    let report = evaluate(vec![orphan]);
+    let finding = finding(&report, "SHELL-001/orphaned").unwrap();
+    assert_eq!(
+        (finding.severity, finding.score_impact),
+        (Severity::Info, 0)
+    );
+    assert_eq!(report.overall_score, 100);
+}
+
+/// Applies `change` to a healthy snapshot and returns the resulting verdict keys.
+fn verdicts(change: impl FnOnce(&mut TelemetrySnapshot)) -> Vec<String> {
+    let mut snapshot = healthy_snapshot();
+    change(&mut snapshot);
+    evaluate_snapshot(snapshot, "1.1.0")
+        .findings
+        .into_iter()
+        .map(|f| f.variant)
+        .collect()
+}
+
+#[test]
+fn known_false_positives_stay_quiet() {
+    assert!(
+        verdicts(|s| {
+            // Large drive below 15% but with 400 GB left.
+            let volume = &mut s.storage.data.as_mut().unwrap().volumes[0];
+            volume.total_bytes = 8_000 * GB;
+            volume.free_bytes = 400 * GB;
+        })
+        .is_empty()
+    );
+    assert!(
+        verdicts(|s| {
+            // Busy SSD with a deep queue but no added latency.
+            let drive = &mut s.storage.data.as_mut().unwrap().physical_drives[0];
+            drive.avg_queue_length = Some(9.0);
+        })
+        .is_empty()
+    );
+    assert!(
+        verdicts(|s| {
+            // Integrated GPU: tiny carve-out, everything else shared.
+            let adapter = &mut s.gpu.data.as_mut().unwrap().adapters[0];
+            adapter.dedicated_vram_bytes = GB / 8;
+            adapter.local_budget_bytes = GB / 8;
+            adapter.local_usage_bytes = GB / 8;
+            adapter.non_local_usage_bytes = 3 * GB;
+        })
+        .is_empty()
+    );
+    assert!(
+        verdicts(|s| {
+            // Kernel pseudo-processes and VM workers are not leaking applications.
+            for (pid, name) in [
+                (4, "System"),
+                (3000, "vmmemWSL"),
+                (200, "Memory Compression"),
+            ] {
+                let processes = &mut s.process.data.as_mut().unwrap().processes;
+                let mut p = processes[0].clone();
+                p.pid = pid;
+                p.name = name.to_string();
+                p.private_bytes = 6 * GB;
+                p.io_read_bytes_per_sec = 1e9;
+                processes.push(p);
+            }
+        })
+        .is_empty()
+    );
+    assert!(
+        verdicts(|s| {
+            // 95 errors among 13 million packets.
+            s.network_reliability.data.as_mut().unwrap().adapters[0].in_errors = 95;
+        })
+        .is_empty()
+    );
+    assert!(
+        verdicts(|s| {
+            // The last recorded boot is stale because Windows stopped logging.
+            let boot = s.boot.data.as_mut().unwrap();
+            boot.last_boot_total_ms = Some(90_000);
+            boot.last_boot_time = Some(s.captured_at - chrono::TimeDelta::days(200));
+        })
+        .is_empty()
+    );
+    assert!(
+        verdicts(|s| {
+            // P-core and E-core maxima differ although no core is limited.
+            let cpu = s.cpu.data.as_mut().unwrap();
+            cpu.mhz_limit = Some(2000);
+            cpu.worst_core_limit_pct = Some(100.0);
+        })
+        .is_empty()
+    );
+}
+
+#[test]
+fn context_decides_between_problem_and_information() {
+    let corrected = verdicts(|s| s.kernel.data.as_mut().unwrap().whea_corrected_count_30d = 3);
+    assert_eq!(corrected, ["KERN-003/corrected"]);
+
+    let slow_display = |on_ac| {
+        let mut s = healthy_snapshot();
+        s.gpu.data.as_mut().unwrap().displays[0].current_refresh_hz = 60;
+        let power = s.power.data.as_mut().unwrap();
+        power.battery_present = true;
+        power.on_ac_power = Some(on_ac);
+        evaluate_snapshot(s, "1.1.0").findings[0].severity
+    };
+    assert_eq!(slow_display(true), Severity::Warning);
+    assert_eq!(slow_display(false), Severity::Info);
+
+    // Windows translates plan names, so the GUID has to be enough.
+    let localized_plan = verdicts(|s| {
+        let power = s.power.data.as_mut().unwrap();
+        power.active_scheme_name = "Höchstleistung".to_string();
+        power.active_scheme_guid = "8C5E7FDA-E8BF-4A96-9A85-A6E23A8C635C".to_string();
+        power.battery_present = true;
+        power.on_ac_power = Some(false);
+    });
+    assert_eq!(localized_plan, ["PWR-001/performance_on_battery"]);
+}
+
+#[test]
+fn boot_culprits_are_reported_once_per_application() {
+    let mut snapshot = healthy_snapshot();
+    let now = snapshot.captured_at;
+    let event = |name: &str, ms, days| BootDegradationEvent {
+        name: name.to_string(),
+        path: None,
+        total_time_ms: ms,
+        degradation_ms: ms,
+        timestamp: Some(now - chrono::TimeDelta::days(days)),
+    };
+    snapshot.boot.data.as_mut().unwrap().boot_degradations = vec![
+        event("Slow.exe", 2_000, 1),
+        event("slow.exe", 5_000, 2),
+        event("Old.exe", 9_000, 90),
+    ];
+    let report = evaluate_snapshot(snapshot, "1.1.0");
+    let culprits = finding(&report, "BOOT-002").unwrap();
+    assert_eq!(culprits.evidence.len(), 1);
+    assert!(culprits.title.starts_with("1 Application"));
+    assert!(culprits.summary.contains("+5.0"), "{}", culprits.summary);
+}
+
+#[test]
+fn a_critical_finding_prevents_a_healthy_verdict() {
+    let mut snapshot = healthy_snapshot();
+    snapshot.kernel.data.as_mut().unwrap().whea_error_count_30d = 1;
+    let report = evaluate_snapshot(snapshot, "1.1.0");
+    assert_eq!(report.findings[0].severity, Severity::Critical);
+    assert_eq!(report.overall_score, 89);
+    assert_eq!(report.verdict_band, VerdictBand::MinorBottlenecks);
+}
+
+#[test]
+fn a_report_without_any_data_is_not_healthy() {
+    let mut snapshot = healthy_snapshot();
+    snapshot.boot = ProbeOutcome::failed(1, "x");
+    snapshot.cpu = ProbeOutcome::failed(1, "x");
+    snapshot.memory = ProbeOutcome::failed(1, "x");
+    snapshot.process = ProbeOutcome::failed(1, "x");
+    snapshot.storage = ProbeOutcome::failed(1, "x");
+    snapshot.kernel = ProbeOutcome::failed(1, "x");
+    snapshot.gpu = ProbeOutcome::failed(1, "x");
+    snapshot.power = ProbeOutcome::failed(1, "x");
+    snapshot.network_reliability = ProbeOutcome::failed(1, "x");
+    assert_eq!(evaluate_snapshot(snapshot, "1.1.0").overall_score, 0);
+}
+
+#[test]
+fn diff_matches_problems_despite_changed_measurements() {
+    let report = |boot_ms, free_c, free_d| {
+        let mut s = healthy_snapshot();
+        s.boot.data.as_mut().unwrap().last_boot_total_ms = Some(boot_ms);
+        let volumes = &mut s.storage.data.as_mut().unwrap().volumes;
+        let mut d = volumes[0].clone();
+        d.mount_point = r"D:\".to_string();
+        d.is_os_volume = false;
+        volumes[0].free_bytes = free_c * GB;
+        d.free_bytes = free_d * GB;
+        volumes.push(d);
+        evaluate_snapshot(s, "1.1.0")
+    };
+    let before = report(45_000, 90, 500);
+    let after = report(38_000, 500, 90);
+    let keys = |findings: &[Finding]| -> Vec<String> {
+        findings
+            .iter()
+            .map(|f| format!("{}{}", f.rule_id, f.instance.as_deref().unwrap_or("")))
+            .collect()
+    };
+    let diff = compare_reports(&before, &after);
+    assert_eq!(keys(&diff.persisting_findings), ["BOOT-001"]);
+    assert_eq!(keys(&diff.resolved_findings), [r"STOR-002C:\"]);
+    assert_eq!(keys(&diff.new_findings), [r"STOR-002D:\"]);
+
+    // Version 1.0 snapshots lack variant and instance.
+    let mut old = before.clone();
+    for f in &mut old.findings {
+        f.variant.clear();
+        f.instance = None;
+    }
+    let diff = compare_reports(&old, &after);
+    assert!(diff.new_findings.is_empty() && diff.resolved_findings.is_empty());
+}
+
+#[test]
+fn reclaimable_delta_is_comparable_between_scan_modes() {
+    let report = |quick: Option<bool>, npm_gb| {
+        let mut s = healthy_snapshot();
+        s.quick_mode = quick;
+        let buckets = &mut s.storage.data.as_mut().unwrap().reclaimable_buckets;
+        buckets[0].total_bytes = 2 * GB;
+        if npm_gb > 0 {
+            let mut npm = buckets[0].clone();
+            npm.category = "npm Cache".to_string();
+            npm.total_bytes = npm_gb * GB;
+            buckets.push(npm);
+        }
+        evaluate_snapshot(s, "1.1.0")
+    };
+    let after = |a: &AuditReport, b: &AuditReport| {
+        compare_reports(a, b)
+            .metric_deltas
+            .into_iter()
+            .find(|m| m.kind == MetricKind::ReclaimableStorage)
+            .unwrap()
+            .after
+    };
+    let quick = report(Some(true), 0);
+    let full = report(Some(false), 7);
+    assert_eq!(after(&quick, &full), 2.0);
+    assert_eq!(after(&full, &full), 9.0);
+    assert_eq!(after(&report(None, 0), &full), 2.0);
+}
+
+#[test]
+fn every_rule_has_a_catalog_entry_and_every_entry_a_rule() {
+    let rules: BTreeSet<&str> = winverdict_engine::rules::all_rules()
+        .iter()
+        .map(|r| r.rule_id())
+        .collect();
+    let catalog: BTreeSet<&str> = FindingKey::ALL.iter().map(|k| k.rule_id()).collect();
+    assert_eq!(rules, catalog);
+}
+
+struct TempHistory(HistoryStore);
+
+impl TempHistory {
+    fn new(name: &str) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("winverdict_history_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Self(HistoryStore::new(dir))
+    }
+}
+
+impl Drop for TempHistory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.0.dir());
+    }
+}
+
+fn history_entry(day: i64) -> HistoryEntry {
+    let mut snapshot = healthy_snapshot();
+    snapshot.captured_at =
+        chrono::DateTime::from_timestamp(1_790_000_000 + day * 86_400, 0).unwrap();
+    snapshot.boot.data.as_mut().unwrap().last_boot_time = None;
+    snapshot.boot.data.as_mut().unwrap().last_boot_total_ms = Some(31_000 + day as u64);
+    snapshot.power.data.as_mut().unwrap().health_pct = Some(81.5);
+    HistoryEntry::from_report(&evaluate_snapshot(snapshot, "1.1.0"))
+}
+
+#[test]
+fn history_round_trips_and_keeps_only_the_newest_scans() {
+    let history = TempHistory::new("retention");
+    let store = &history.0;
+    assert!(store.load().is_empty());
+
+    for day in [3, 1, 4, 2, 5] {
+        store.record(&history_entry(day), 3).unwrap();
+    }
+    let loaded = store.load();
+    assert_eq!(loaded, [3, 4, 5].map(history_entry));
+    assert_eq!(loaded[0].boot_duration_ms, Some(31_003));
+    assert_eq!(loaded[0].battery_health_pct, Some(81.5));
+    assert_eq!(loaded[0].reclaimable_bytes, Some(250 * 1024 * 1024));
+    assert_eq!(
+        loaded[0].findings[0],
+        ("BOOT-001".to_string(), Severity::Warning)
+    );
+
+    store.prune(1).unwrap();
+    assert_eq!(store.load().len(), 1);
+    store.record(&history_entry(9), 0).unwrap();
+    assert_eq!(store.load().len(), 1, "retention 0 records nothing");
+}
+
+#[test]
+fn history_skips_damaged_files_and_never_touches_foreign_ones() {
+    let history = TempHistory::new("damaged");
+    let store = &history.0;
+    store.record(&history_entry(1), 30).unwrap();
+    std::fs::write(store.dir().join("scan-20200101T000000000Z.json"), "{oops").unwrap();
+    std::fs::write(store.dir().join("notes.txt"), "mine").unwrap();
+    assert_eq!(store.load().len(), 1);
+    store.clear().unwrap();
+    let left: Vec<_> = std::fs::read_dir(store.dir()).unwrap().flatten().collect();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].file_name(), "notes.txt");
+}
+
+#[test]
+fn history_contains_no_personal_data() {
+    let json = serde_json::to_string(&history_entry(1)).unwrap();
+    assert!(!json.contains("alex_dev") && !json.contains("DEV-WORKSTATION"));
+    assert!(json.len() < 2_000);
 }

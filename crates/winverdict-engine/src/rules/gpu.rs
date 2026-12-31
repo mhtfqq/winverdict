@@ -1,5 +1,6 @@
 use winverdict_core::{
-    DiagnosticRule, Domain, EvidenceItem, Finding, Severity, TelemetrySnapshot, human_bytes,
+    DiagnosticRule, Domain, EvidenceItem, Finding, FindingKey, Severity, TelemetrySnapshot,
+    human_bytes,
 };
 
 pub struct GpuVramPressureRule;
@@ -22,15 +23,16 @@ impl DiagnosticRule for GpuVramPressureRule {
         let mut findings = Vec::new();
 
         for adapter in &gpu.adapters {
-            let local_pct = if adapter.local_budget_bytes > 0 {
-                (adapter.local_usage_bytes as f64 / adapter.local_budget_bytes as f64) * 100.0
-            } else {
-                0.0
-            };
+            // Integrated GPUs only have a token carve-out and use system RAM by design.
+            if adapter.dedicated_vram_bytes < ONE_GB || adapter.local_budget_bytes == 0 {
+                continue;
+            }
+            let local_pct =
+                adapter.local_usage_bytes as f64 / adapter.local_budget_bytes as f64 * 100.0;
 
-            let vram_saturated = adapter.local_budget_bytes > 0 && local_pct >= 90.0;
-            let heavy_spillover =
-                adapter.dedicated_vram_bytes >= ONE_GB && adapter.non_local_usage_bytes >= ONE_GB;
+            let vram_saturated = local_pct >= 90.0;
+            // Shared memory also holds staging buffers, so it only counts once VRAM is filling up.
+            let heavy_spillover = local_pct >= 80.0 && adapter.non_local_usage_bytes >= ONE_GB;
 
             if !vram_saturated && !heavy_spillover {
                 continue;
@@ -54,21 +56,22 @@ impl DiagnosticRule for GpuVramPressureRule {
                 ));
             }
 
-            findings.push(Finding {
-                rule_id: self.rule_id().to_string(),
-                domain: self.domain(),
-                severity: if local_pct >= 96.0 {
-                    Severity::Critical
-                } else {
-                    Severity::Warning
-                },
-                title: format!("GPU VRAM Pressure on {}", adapter.name),
-                summary: "Dedicated video memory usage is near its DXGI budget or spilling heavily over PCIe into slower system RAM, which causes severe frame-time stuttering in games and GPU-accelerated apps.".to_string(),
-                evidence,
-                recommendation: "Close idle GPU-accelerated browser tabs, overlays, or background renderers, or lower texture/VRAM allocation settings in heavy workloads.".to_string(),
-                settings_deeplink: Some("ms-settings:display-advancedgraphics".to_string()),
-                score_impact: if local_pct >= 96.0 { 24 } else { 14 },
-            });
+            findings.push(
+                Finding::new(
+                    FindingKey::VramPressure,
+                    self.domain(),
+                    if local_pct >= 96.0 {
+                        Severity::Critical
+                    } else {
+                        Severity::Warning
+                    },
+                    if local_pct >= 96.0 { 24 } else { 14 },
+                    vec![adapter.name.clone()],
+                    evidence,
+                )
+                .with_deeplink("ms-settings:display-advancedgraphics")
+                .with_instance(&adapter.name),
+            );
         }
 
         findings
@@ -123,20 +126,28 @@ impl DiagnosticRule for DisplayRefreshMismatchRule {
             })
             .collect();
 
-        vec![Finding {
-            rule_id: self.rule_id().to_string(),
-            domain: self.domain(),
-            severity: Severity::Warning,
-            title: format!(
-                "{} Display(s) Running Below Native Maximum Refresh Rate",
-                mismatches.len()
-            ),
-            summary: "Windows is driving a high-refresh-rate display below the highest refresh rate it natively supports at the current resolution—a very common cause of sluggish desktop feel after driver updates.".to_string(),
-            evidence,
-            recommendation: "Open Windows Settings > System > Display > Advanced display and select your monitor's native refresh rate (note: laptops on battery may intentionally lower refresh rate for battery savings).".to_string(),
-            settings_deeplink: Some("ms-settings:display-advanced".to_string()),
-            score_impact: 10,
-        }]
+        // Windows and many laptop vendors lower the refresh rate on battery on purpose.
+        let on_battery = snapshot
+            .power
+            .data
+            .as_ref()
+            .is_some_and(|p| p.battery_present && p.on_ac_power == Some(false));
+
+        vec![
+            Finding::new(
+                FindingKey::RefreshMismatch,
+                self.domain(),
+                if on_battery {
+                    Severity::Info
+                } else {
+                    Severity::Warning
+                },
+                if on_battery { 0 } else { 10 },
+                vec![mismatches.len().to_string()],
+                evidence,
+            )
+            .with_deeplink("ms-settings:display-advanced"),
+        ]
     }
 }
 
@@ -160,31 +171,28 @@ impl DiagnosticRule for GpuTdrDriverResetRule {
         }
 
         let severe = gpu.tdr_reset_count_30d >= 3;
-        vec![Finding {
-            rule_id: self.rule_id().to_string(),
-            domain: self.domain(),
-            severity: if severe {
-                Severity::Critical
-            } else {
-                Severity::Warning
-            },
-            title: format!(
-                "GPU Driver Timeout & Recovery (TDR Event 4101) Logged {} Time(s)",
-                gpu.tdr_reset_count_30d
-            ),
-            summary: "Windows had to reset your graphics driver because the GPU stopped responding for over 2 seconds (Timeout Detection and Recovery), causing black screens, app freezes, or game crashes.".to_string(),
-            evidence: vec![EvidenceItem::event_log(
-                "System",
-                4101,
-                "Display",
-                gpu.tdr_reset_count_30d,
-                None,
-                "Display driver stopped responding and recovered (last 30 days)",
-            )],
-            recommendation: "Perform a clean GPU driver reinstall, verify GPU temperatures and power cables, and disable any unstable GPU core/memory overclocks.".to_string(),
-            settings_deeplink: Some("ms-settings:windowsupdate".to_string()),
-            score_impact: if severe { 25 } else { 14 },
-        }]
+        vec![
+            Finding::new(
+                FindingKey::GpuTdr,
+                self.domain(),
+                if severe {
+                    Severity::Critical
+                } else {
+                    Severity::Warning
+                },
+                if severe { 25 } else { 14 },
+                vec![gpu.tdr_reset_count_30d.to_string()],
+                vec![EvidenceItem::event_log(
+                    "System",
+                    4101,
+                    "Display",
+                    gpu.tdr_reset_count_30d,
+                    None,
+                    "Display driver stopped responding and recovered (last 30 days)",
+                )],
+            )
+            .with_deeplink("ms-settings:windowsupdate"),
+        ]
     }
 }
 
@@ -226,19 +234,16 @@ impl DiagnosticRule for DwmAndHagsAuditRule {
             ));
         }
 
-        vec![Finding {
-            rule_id: self.rule_id().to_string(),
-            domain: self.domain(),
-            severity: Severity::Advisory,
-            title: format!(
-                "Elevated Desktop Window Manager (dwm.exe) Memory Footprint ({})",
-                human_bytes(dwm_priv)
-            ),
-            summary: "Desktop Window Manager (dwm.exe) is holding an unusually large amount of memory, often linked to Intel/NVIDIA graphics driver leaks over multi-day uptimes or heavy multi-monitor overlays.".to_string(),
-            evidence,
-            recommendation: "Update your iGPU and discrete GPU drivers and reboot periodically if dwm.exe memory grows over long sessions.".to_string(),
-            settings_deeplink: Some("ms-settings:display-advancedgraphics".to_string()),
-            score_impact: 6,
-        }]
+        vec![
+            Finding::new(
+                FindingKey::DwmMemory,
+                self.domain(),
+                Severity::Advisory,
+                6,
+                vec![human_bytes(dwm_priv)],
+                evidence,
+            )
+            .with_deeplink("ms-settings:display-advancedgraphics"),
+        ]
     }
 }

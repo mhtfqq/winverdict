@@ -1,5 +1,6 @@
 use winverdict_core::{
-    DiagnosticRule, Domain, EvidenceItem, Finding, Severity, TelemetrySnapshot, human_bytes,
+    DiagnosticRule, Domain, EvidenceItem, Finding, FindingKey, Severity, TelemetrySnapshot,
+    human_bytes,
 };
 
 pub struct OsDriveHddPenaltyRule;
@@ -27,21 +28,24 @@ impl DiagnosticRule for OsDriveHddPenaltyRule {
             return vec![];
         };
 
-        vec![Finding {
-            rule_id: self.rule_id().to_string(),
-            domain: self.domain(),
-            severity: Severity::Critical,
-            title: "Windows 11 OS Drive Is a Rotational HDD".to_string(),
-            summary: "Windows Storage Query (Seek Penalty) indicates the operating system volume resides on a mechanical hard drive. Random 4K I/O on Windows 11 severely bottlenecks boot times, updates, and app launches on HDDs.".to_string(),
-            evidence: vec![
-                EvidenceItem::kv("Physical Drive", format!("Drive #{} — {}", drive.drive_index, drive.model)),
-                EvidenceItem::kv("Bus Type", &drive.bus_type),
-                EvidenceItem::kv("Incurs Seek Penalty", "true (Mechanical HDD)"),
-            ],
-            recommendation: "Migrating Windows 11 to a SATA or NVMe SSD is the single highest-impact performance upgrade available for this system.".to_string(),
-            settings_deeplink: Some("ms-settings:disksandvolumes".to_string()),
-            score_impact: 35,
-        }]
+        vec![
+            Finding::new(
+                FindingKey::OsOnHdd,
+                self.domain(),
+                Severity::Critical,
+                35,
+                vec![],
+                vec![
+                    EvidenceItem::kv(
+                        "Physical Drive",
+                        format!("Drive #{} — {}", drive.drive_index, drive.model),
+                    ),
+                    EvidenceItem::kv("Bus Type", &drive.bus_type),
+                    EvidenceItem::kv("Incurs Seek Penalty", "true (Mechanical HDD)"),
+                ],
+            )
+            .with_deeplink("ms-settings:disksandvolumes"),
+        ]
     }
 }
 
@@ -67,7 +71,9 @@ impl DiagnosticRule for LowVolumeFreeSpaceRule {
                 continue;
             }
             let free_pct = vol.free_pct();
-            if free_pct >= 15.0 {
+            // A percentage alone would flag multi-terabyte drives that still have ample room.
+            const AMPLE_FREE_BYTES: u64 = 100 * 1024 * 1024 * 1024;
+            if free_pct >= 15.0 || vol.free_bytes >= AMPLE_FREE_BYTES {
                 continue;
             }
 
@@ -77,31 +83,29 @@ impl DiagnosticRule for LowVolumeFreeSpaceRule {
                 (Severity::Warning, 14)
             };
 
-            findings.push(Finding {
-                rule_id: self.rule_id().to_string(),
-                domain: self.domain(),
-                severity,
-                title: format!(
-                    "Low Free Space on {} ({:.1}% Free)",
-                    vol.mount_point, free_pct
-                ),
-                summary: "When SSDs drop below ~10-15% free capacity, dynamic SLC write caches shrink and garbage collection slows down sharply—degrading write throughput, pagefile growth, and Windows Update performance.".to_string(),
-                evidence: vec![
-                    EvidenceItem::metric("Free Capacity", free_pct, "%", Some(">= 15%")),
-                    EvidenceItem::kv(
-                        "Volume Space",
-                        format!(
-                            "{} free / {} total ({})",
-                            human_bytes(vol.free_bytes),
-                            human_bytes(vol.total_bytes),
-                            vol.filesystem
+            findings.push(
+                Finding::new(
+                    FindingKey::LowFreeSpace,
+                    self.domain(),
+                    severity,
+                    impact,
+                    vec![vol.mount_point.clone(), format!("{free_pct:.1}")],
+                    vec![
+                        EvidenceItem::metric("Free Capacity", free_pct, "%", Some(">= 15%")),
+                        EvidenceItem::kv(
+                            "Volume Space",
+                            format!(
+                                "{} free / {} total ({})",
+                                human_bytes(vol.free_bytes),
+                                human_bytes(vol.total_bytes),
+                                vol.filesystem
+                            ),
                         ),
-                    ),
-                ],
-                recommendation: "Free at least 15-20% capacity on this volume. Check the Storage Forensics tab for safe-to-clean temporary and cache directories, or enable Windows Storage Sense.".to_string(),
-                settings_deeplink: Some("ms-settings:storagesense".to_string()),
-                score_impact: impact,
-            });
+                    ],
+                )
+                .with_deeplink("ms-settings:storagesense")
+                .with_instance(&vol.mount_point),
+            );
         }
 
         findings
@@ -134,30 +138,52 @@ impl DiagnosticRule for HighDiskLatencyRule {
             let max_lat = read_ms.max(write_ms);
             let queue = drive.avg_queue_length.unwrap_or(0.0);
 
-            if max_lat <= latency_limit_ms && queue <= 2.0 {
+            // SSDs serve many requests in parallel, so a queue without added latency is normal.
+            let queue_problem = is_hdd && queue > 2.0;
+            if max_lat <= latency_limit_ms && !queue_problem {
                 continue;
             }
 
-            let severe = max_lat > latency_limit_ms * 2.5 || queue > 6.0;
-            findings.push(Finding {
-                rule_id: self.rule_id().to_string(),
-                domain: self.domain(),
-                severity: if severe { Severity::Critical } else { Severity::Warning },
-                title: format!(
-                    "Elevated Disk Latency on Drive #{} ({:.1} ms)",
-                    drive.drive_index, max_lat
-                ),
-                summary: "Physical disk read/write latency or I/O queue depth exceeded healthy thresholds during sampling, which directly manifests as system freezes and sluggish app loading.".to_string(),
-                evidence: vec![
-                    EvidenceItem::metric("Avg Read Latency", read_ms, "ms", Some(format!("<= {latency_limit_ms:.0} ms"))),
-                    EvidenceItem::metric("Avg Write Latency", write_ms, "ms", Some(format!("<= {latency_limit_ms:.0} ms"))),
-                    EvidenceItem::metric("Avg Disk Queue Length", queue, "requests", Some("<= 2.0")),
-                    EvidenceItem::kv("Drive", format!("Drive #{} ({})", drive.drive_index, drive.model)),
-                ],
-                recommendation: "Check the Live Process Profiler for heavy disk writers, verify SSD free space and firmware health, and ensure storage controller drivers are up to date.".to_string(),
-                settings_deeplink: Some("ms-settings:disksandvolumes".to_string()),
-                score_impact: if severe { 22 } else { 12 },
-            });
+            let severe = max_lat > latency_limit_ms * 2.5 || (is_hdd && queue > 6.0);
+            findings.push(
+                Finding::new(
+                    FindingKey::DiskLatency,
+                    self.domain(),
+                    if severe {
+                        Severity::Critical
+                    } else {
+                        Severity::Warning
+                    },
+                    if severe { 22 } else { 12 },
+                    vec![drive.drive_index.to_string(), format!("{max_lat:.1}")],
+                    vec![
+                        EvidenceItem::metric(
+                            "Avg Read Latency",
+                            read_ms,
+                            "ms",
+                            Some(format!("<= {latency_limit_ms:.0} ms")),
+                        ),
+                        EvidenceItem::metric(
+                            "Avg Write Latency",
+                            write_ms,
+                            "ms",
+                            Some(format!("<= {latency_limit_ms:.0} ms")),
+                        ),
+                        EvidenceItem::metric(
+                            "Avg Disk Queue Length",
+                            queue,
+                            "requests",
+                            Some("<= 2.0"),
+                        ),
+                        EvidenceItem::kv(
+                            "Drive",
+                            format!("Drive #{} ({})", drive.drive_index, drive.model),
+                        ),
+                    ],
+                )
+                .with_deeplink("ms-settings:disksandvolumes")
+                .with_instance(drive.drive_index.to_string()),
+            );
         }
 
         findings
@@ -183,17 +209,17 @@ impl DiagnosticRule for TrimAndThermalRule {
         let mut findings = Vec::new();
 
         if stor.trim_global_disabled == Some(true) {
-            findings.push(Finding {
-                rule_id: self.rule_id().to_string(),
-                domain: self.domain(),
-                severity: Severity::Warning,
-                title: "NTFS SSD TRIM (DisableDeleteNotify) Is Disabled".to_string(),
-                summary: "Windows is configured not to send TRIM notifications to SSDs when files are deleted, which degrades write performance and accelerates NAND wear over time.".to_string(),
-                evidence: vec![EvidenceItem::kv("DisableDeleteNotify", "1 (TRIM Disabled)")],
-                recommendation: "Re-enable TRIM from an elevated terminal using: fsutil behavior set DisableDeleteNotify 0".to_string(),
-                settings_deeplink: Some("ms-settings:disksandvolumes".to_string()),
-                score_impact: 12,
-            });
+            findings.push(
+                Finding::new(
+                    FindingKey::TrimDisabled,
+                    self.domain(),
+                    Severity::Warning,
+                    12,
+                    vec![],
+                    vec![EvidenceItem::kv("DisableDeleteNotify", "1 (TRIM Disabled)")],
+                )
+                .with_deeplink("ms-settings:disksandvolumes"),
+            );
         }
 
         for drive in &stor.physical_drives {
@@ -201,23 +227,29 @@ impl DiagnosticRule for TrimAndThermalRule {
                 && temp >= 70
             {
                 let severe = temp >= 80;
-                findings.push(Finding {
-                        rule_id: self.rule_id().to_string(),
-                        domain: self.domain(),
-                        severity: if severe { Severity::Critical } else { Severity::Warning },
-                        title: format!(
-                            "High Storage Temperature on Drive #{} ({temp}°C)",
-                            drive.drive_index
-                        ),
-                        summary: "NVMe controllers aggressively thermal-throttle sequential and random throughput once temperatures pass ~70°C.".to_string(),
-                        evidence: vec![
-                            EvidenceItem::metric("Drive Temperature", temp as f64, "°C", Some("< 70°C")),
+                findings.push(
+                    Finding::new(
+                        FindingKey::DriveHot,
+                        self.domain(),
+                        if severe {
+                            Severity::Critical
+                        } else {
+                            Severity::Warning
+                        },
+                        if severe { 20 } else { 10 },
+                        vec![drive.drive_index.to_string(), temp.to_string()],
+                        vec![
+                            EvidenceItem::metric(
+                                "Drive Temperature",
+                                temp as f64,
+                                "°C",
+                                Some("< 70°C"),
+                            ),
                             EvidenceItem::kv("Drive Model", &drive.model),
                         ],
-                        recommendation: "Verify M.2 heatsink contact, case airflow, or laptop bottom vents.".to_string(),
-                        settings_deeplink: None,
-                        score_impact: if severe { 20 } else { 10 },
-                    });
+                    )
+                    .with_instance(drive.drive_index.to_string()),
+                );
             }
         }
 
@@ -272,19 +304,16 @@ impl DiagnosticRule for ReclaimableStorageHygieneRule {
             })
             .collect();
 
-        vec![Finding {
-            rule_id: self.rule_id().to_string(),
-            domain: self.domain(),
-            severity: Severity::Advisory,
-            title: format!(
-                "{} of Safe-to-Clean Cache & Temporary Files Found",
-                human_bytes(total_reclaimable)
-            ),
-            summary: "Accumulated temporary files, crash dumps, shader caches, or Recycle Bin items are occupying significant SSD space that could otherwise support healthy SLC caching.".to_string(),
-            evidence,
-            recommendation: "Review the Storage Forensics breakdown and clear unwanted caches via Windows Storage Sense or Disk Cleanup.".to_string(),
-            settings_deeplink: Some("ms-settings:storagesense".to_string()),
-            score_impact: 6,
-        }]
+        vec![
+            Finding::new(
+                FindingKey::Reclaimable,
+                self.domain(),
+                Severity::Advisory,
+                6,
+                vec![human_bytes(total_reclaimable)],
+                evidence,
+            )
+            .with_deeplink("ms-settings:storagesense"),
+        ]
     }
 }

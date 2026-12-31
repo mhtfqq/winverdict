@@ -1,5 +1,7 @@
+use super::is_system_process;
 use winverdict_core::{
-    DiagnosticRule, Domain, EvidenceItem, Finding, Severity, TelemetrySnapshot, human_bytes,
+    DiagnosticRule, Domain, EvidenceItem, Finding, FindingKey, Severity, TelemetrySnapshot,
+    human_bytes,
 };
 
 pub struct SustainedCpuHogRule;
@@ -58,23 +60,19 @@ impl DiagnosticRule for SustainedCpuHogRule {
             })
             .collect();
 
-        vec![Finding {
-            rule_id: self.rule_id().to_string(),
-            domain: self.domain(),
+        vec![Finding::new(
+            FindingKey::CpuHog,
+            self.domain(),
             severity,
-            title: format!(
-                "{} Process(es) Consuming High CPU During Audit",
-                hogs.len()
-            ),
-            summary: format!(
-                "Live Win32 process sampling ({} ms window) captured sustained CPU load peaking at {:.1}% from {}.",
-                proc_tel.sample_duration_ms, top_cpu, hogs[0].name
-            ),
+            impact,
+            vec![
+                hogs.len().to_string(),
+                proc_tel.sample_duration_ms.to_string(),
+                format!("{top_cpu:.1}"),
+                hogs[0].name.clone(),
+            ],
             evidence,
-            recommendation: "Verify whether these processes reflect intentional work (such as builds or video encoding). If unexpected, investigate runaway background tabs, indexers, or updaters.".to_string(),
-            settings_deeplink: None,
-            score_impact: impact,
-        }]
+        )]
     }
 }
 
@@ -99,6 +97,7 @@ impl DiagnosticRule for SustainedIoHogRule {
         let mut io_hogs: Vec<_> = proc_tel
             .processes
             .iter()
+            .filter(|p| !is_system_process(p.pid, &p.name))
             .filter(|p| {
                 (p.io_read_bytes_per_sec + p.io_write_bytes_per_sec) >= THRESHOLD_BYTES_PER_SEC
             })
@@ -129,17 +128,17 @@ impl DiagnosticRule for SustainedIoHogRule {
             })
             .collect();
 
-        vec![Finding {
-            rule_id: self.rule_id().to_string(),
-            domain: self.domain(),
-            severity: Severity::Warning,
-            title: format!("Heavy Background Disk I/O From {} Process(es)", io_hogs.len()),
-            summary: "Sustained multi-megabyte disk reads or writes during normal usage increase storage queue depth and cause stutter in interactive applications.".to_string(),
-            evidence,
-            recommendation: "Confirm whether a backup, Windows Update, antivirus scan, or compiler is running. For active development directories, consider a Windows 11 ReFS Dev Drive or scoped Defender exclusions.".to_string(),
-            settings_deeplink: Some("ms-settings:disksandvolumes".to_string()),
-            score_impact: 12,
-        }]
+        vec![
+            Finding::new(
+                FindingKey::IoHog,
+                self.domain(),
+                Severity::Warning,
+                12,
+                vec![io_hogs.len().to_string()],
+                evidence,
+            )
+            .with_deeplink("ms-settings:disksandvolumes"),
+        ]
     }
 }
 
@@ -164,6 +163,7 @@ impl DiagnosticRule for HighMemoryNonEcoQosRule {
         let mut heavy: Vec<_> = proc_tel
             .processes
             .iter()
+            .filter(|p| !is_system_process(p.pid, &p.name))
             .filter(|p| p.private_bytes >= MEM_THRESHOLD && p.eco_qos_enabled != Some(true))
             .collect();
         heavy.sort_by_key(|a| std::cmp::Reverse(a.private_bytes));
@@ -194,19 +194,13 @@ impl DiagnosticRule for HighMemoryNonEcoQosRule {
             })
             .collect();
 
-        vec![Finding {
-            rule_id: self.rule_id().to_string(),
-            domain: self.domain(),
-            severity: Severity::Advisory,
-            title: format!(
-                "{} High-Memory Process(es) Above 1.5 GB Without EcoQoS",
-                heavy.len()
-            ),
-            summary: "One or more processes hold over 1.5 GB of private memory without Windows 11 Efficiency Mode (EcoQoS) enabled.".to_string(),
+        vec![Finding::new(
+            FindingKey::HeavyMemory,
+            self.domain(),
+            Severity::Advisory,
+            5,
+            vec![heavy.len().to_string()],
             evidence,
-            recommendation: "For idle background apps (chat clients, secondary browsers, launchers), you can enable Efficiency Mode in Task Manager or close unused workspaces to free private RAM.".to_string(),
-            settings_deeplink: None,
-            score_impact: 5,
-        }]
+        )]
     }
 }
