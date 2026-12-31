@@ -4,6 +4,7 @@ pub mod forensics;
 pub mod live_monitor;
 pub mod overview;
 pub mod remediate;
+pub mod storage;
 pub mod trends;
 
 use crate::state::WinVerdictApp;

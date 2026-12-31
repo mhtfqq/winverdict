@@ -1,11 +1,12 @@
 //! Links findings to Safe Remediator actions and runs those actions off the UI thread.
 
 use std::path::Path;
+use winverdict_core::space::FileStamp;
 use winverdict_core::{AuditReport, Finding, FindingKey, StartupSource};
 use winverdict_remediate::{
     DryRunPreview, JournalEntry, RemediationError, Remediator, UndoJournal,
     create_system_restore_point, is_path_in_safe_allowlist, preview_clean_bucket,
-    preview_empty_recycle_bin, recommended_wsl_memory_gb,
+    preview_empty_recycle_bin, preview_recycle_files, recommended_wsl_memory_gb,
 };
 
 pub const RECYCLE_BIN: &str = "Recycle Bin";
@@ -14,10 +15,24 @@ pub const DEFAULT_WSL_RECLAIM: &str = "gradual";
 /// An action that can be previewed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FixRequest {
-    CleanBucket { category: String, path: String },
+    CleanBucket {
+        category: String,
+        path: String,
+    },
     EmptyRecycleBin,
-    Startup { name: String, enable: bool },
-    WslConfig { memory_gb: u32, reclaim: String },
+    Startup {
+        name: String,
+        enable: bool,
+    },
+    WslConfig {
+        memory_gb: u32,
+        reclaim: String,
+    },
+    RecycleFiles {
+        files: Vec<FileStamp>,
+        /// Complete groups of identical files that `files` belong to.
+        duplicates: Vec<Vec<FileStamp>>,
+    },
 }
 
 /// Whether the Safe Remediator has an action for this kind of problem at all.
@@ -125,6 +140,9 @@ impl FixTask {
                 FixRequest::Startup { name, enable } => remediator.preview_startup(name, *enable),
                 FixRequest::WslConfig { memory_gb, reclaim } => {
                     remediator.preview_wslconfig(*memory_gb, reclaim)
+                }
+                FixRequest::RecycleFiles { files, duplicates } => {
+                    preview_recycle_files(files, duplicates)
                 }
             }),
             FixTask::Execute(preview) => {

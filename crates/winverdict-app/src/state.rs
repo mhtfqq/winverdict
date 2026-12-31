@@ -1,6 +1,7 @@
 use crate::alerts::{self, Alert, AlertMonitor, Reading};
 use crate::fixes::{DEFAULT_WSL_RECLAIM, FixOutcome, FixRequest, FixTask};
 use crate::settings::Settings;
+use crate::storage::StorageAnalyzer;
 use crate::{APP_VERSION, fonts, theme, views};
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use egui::{RichText, ViewportCommand};
@@ -21,7 +22,7 @@ use winverdict_core::{
 };
 use winverdict_engine::{HistoryEntry, HistoryStore, compare_reports, evaluate_snapshot};
 use winverdict_remediate::{
-    DryRunPreview, Remediator, SafeActionKind, UndoJournal, default_journal_path,
+    DryRunPreview, Remediator, RollbackPayload, SafeActionKind, UndoJournal, default_journal_path,
     recommended_wsl_memory_gb,
 };
 
@@ -35,17 +36,19 @@ pub enum AppTab {
     LiveMonitor,
     Forensics,
     Trends,
+    Storage,
     SafeRemediate,
     CompareExport,
 }
 
 impl AppTab {
-    const ALL: [(AppTab, Msg); 7] = [
+    const ALL: [(AppTab, Msg); 8] = [
         (AppTab::Overview, Msg::NavOverview),
         (AppTab::Findings, Msg::NavFindings),
         (AppTab::LiveMonitor, Msg::NavLive),
         (AppTab::Forensics, Msg::NavForensics),
         (AppTab::Trends, Msg::NavTrends),
+        (AppTab::Storage, Msg::NavStorage),
         (AppTab::SafeRemediate, Msg::NavRemediate),
         (AppTab::CompareExport, Msg::NavCompare),
     ];
@@ -162,6 +165,8 @@ pub struct WinVerdictApp {
     pub snapshot_diff: Option<SnapshotDiff>,
     pub anonymize_export: bool,
 
+    pub storage: StorageAnalyzer,
+
     pub undo_journal: UndoJournal,
     pub pending_preview: Option<DryRunPreview>,
     fix_job: Option<FixJob>,
@@ -237,6 +242,7 @@ impl WinVerdictApp {
             after: None,
             snapshot_diff: None,
             anonymize_export: true,
+            storage: StorageAnalyzer::default(),
             undo_journal,
             pending_preview: None,
             fix_job: None,
@@ -414,9 +420,13 @@ impl WinVerdictApp {
         self.fix_job.is_some()
     }
 
-    /// Opens the Safe Remediator with a dry-run preview of `request`.
+    /// Opens a dry-run preview of `request`.
     pub fn preview_fix(&mut self, request: FixRequest, ctx: &egui::Context) {
-        self.active_tab = AppTab::SafeRemediate;
+        self.active_tab = if views::storage::is_storage_request(&request) {
+            AppTab::Storage
+        } else {
+            AppTab::SafeRemediate
+        };
         self.pending_preview = None;
         self.start_fix(FixTask::Preview(request), ctx);
     }
@@ -463,7 +473,14 @@ impl WinVerdictApp {
                 if let Some(SafeActionKind::ToggleUserStartup { name, enable }) = &entry.action {
                     self.startup_changes.insert(name.clone(), *enable);
                 }
-                self.set_toast(with_hint(&entry.localized_detail(locale)), false);
+                let detail = entry.localized_detail(locale);
+                if let RollbackPayload::RecycledFiles { files } = &entry.rollback_payload {
+                    let files: Vec<_> = files.iter().map(|f| f.file.clone()).collect();
+                    self.storage.forget(&files);
+                    self.set_toast(detail, false);
+                } else {
+                    self.set_toast(with_hint(&detail), false);
+                }
             }
             FixOutcome::RolledBack(Ok(())) => {
                 self.pending_preview = None;
@@ -726,6 +743,7 @@ impl eframe::App for WinVerdictApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_scan();
         self.poll_fix();
+        self.storage.poll();
         self.poll_tray(ctx);
         self.sync_live_monitor(ctx);
     }
@@ -752,6 +770,12 @@ impl WinVerdictApp {
             .resizable(false)
             .exact_size(188.0)
             .show(ui, |ui| self.navigation(ui));
+        if self.active_tab == AppTab::Storage {
+            views::storage::selection_bar(self, ui);
+        }
+        if self.pending_preview.is_none() {
+            views::remediate::forget_seen_preview(ui.ctx());
+        }
 
         egui::CentralPanel::default().show(ui, |ui| {
             // Each tab keeps its own scroll position.
@@ -768,6 +792,7 @@ impl WinVerdictApp {
                         AppTab::LiveMonitor => views::live_monitor::show(self, ui),
                         AppTab::Forensics => views::forensics::show(self, ui),
                         AppTab::Trends => views::trends::show(self, ui),
+                        AppTab::Storage => views::storage::show(self, ui),
                         AppTab::SafeRemediate => views::remediate::show(self, ui),
                         AppTab::CompareExport => views::compare::show(self, ui),
                     }

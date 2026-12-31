@@ -6,6 +6,7 @@
 use crate::fixes;
 use crate::settings::Settings;
 use crate::state::{AppTab, ForensicsSubTab, ProcessRow, WinVerdictApp};
+use crate::storage::{self, StorageTab};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -55,6 +56,8 @@ fn harness<'a>(language: Locale, dark_mode: bool, size: [f32; 2]) -> Ui<'a> {
         })
         .collect();
     app.report = Some(Arc::new(report));
+    app.storage.drives = vec![r"C:\".into(), r"D:\".into()];
+    app.storage.set_report(storage::tests::report());
     app.live_ticks = (0..40)
         .map(|second| {
             let wave = f64::from(second % 9);
@@ -124,6 +127,15 @@ fn click(harness: &mut Ui<'_>, msg: Msg) {
     harness.run_steps(3);
 }
 
+fn wait_for_fix(harness: &mut Ui<'_>) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while harness.state().is_fixing() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        harness.state_mut().poll_fix();
+    }
+    harness.run_steps(3);
+}
+
 #[test]
 fn every_view_renders_in_every_language_and_theme() {
     use ForensicsSubTab as Sub;
@@ -138,6 +150,7 @@ fn every_view_renders_in_every_language_and_theme() {
         ("forensics-kernel", AppTab::Forensics, Sub::KernelGpuDisplay),
         ("forensics-power", AppTab::Forensics, Sub::PowerNetworkRel),
         ("trends", AppTab::Trends, Sub::BootPersistence),
+        ("storage", AppTab::Storage, Sub::BootPersistence),
         ("remediate", AppTab::SafeRemediate, Sub::BootPersistence),
         ("compare", AppTab::CompareExport, Sub::BootPersistence),
     ];
@@ -163,6 +176,7 @@ fn views_without_a_report_render() {
     for language in Locale::ALL {
         let mut harness = harness(language, true, MIN_WINDOW);
         harness.state_mut().report = None;
+        harness.state_mut().storage = Default::default();
         harness.state_mut().history.clear();
         harness.state_mut().live_ticks.clear();
         for tab in [
@@ -171,6 +185,7 @@ fn views_without_a_report_render() {
             AppTab::LiveMonitor,
             AppTab::Forensics,
             AppTab::Trends,
+            AppTab::Storage,
             AppTab::SafeRemediate,
             AppTab::CompareExport,
         ] {
@@ -217,16 +232,92 @@ fn safe_fix_button_opens_the_dry_run_and_cancel_discards_it() {
     click(&mut harness, Msg::FiPreviewFix);
     assert!(harness.state().active_tab == AppTab::SafeRemediate);
 
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while harness.state().is_fixing() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-        harness.state_mut().poll_fix();
-    }
-    harness.run_steps(3);
+    wait_for_fix(&mut harness);
     assert!(harness.state().pending_preview.is_some());
     assert!(harness.state().undo_journal.entries.is_empty());
     screenshot(&mut harness, "id-preview");
 
     click(&mut harness, Msg::Cancel);
     assert!(harness.state().pending_preview.is_none());
+}
+
+/// Folder below `target`, because everything in `%TEMP%` is protected as application data.
+#[test]
+fn a_duplicate_is_found_selected_and_moved_to_the_recycle_bin() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dir = dir.ancestors().nth(2).unwrap().join("target");
+    let dir = dir.join(format!("storage-ui-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["one.bin", "two.bin"] {
+        std::fs::write(dir.join(name), vec![5u8; 200 << 10]).unwrap();
+    }
+
+    let mut harness = harness(Locale::Id, true, [1240.0, 900.0]);
+    let journal = UndoJournal::load_or_new(dir.join("journal.json"));
+    harness.state_mut().undo_journal = journal;
+    harness.state_mut().storage = Default::default();
+    harness.state_mut().storage.root = Some(dir.clone());
+    harness.state_mut().storage.min_bytes = 100 << 10;
+    click(&mut harness, Msg::NavStorage);
+    click(&mut harness, Msg::StStart);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while harness.state().storage.progress().is_some() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        harness.state_mut().storage.poll();
+    }
+    harness.run_steps(3);
+    assert_eq!(
+        harness.state().storage.report().unwrap().duplicates.len(),
+        1
+    );
+
+    // Nothing is selected in advance, and the second copy cannot be selected as well.
+    assert!(harness.state().storage.selected().is_empty());
+    for index in [0, 1] {
+        let boxes: Vec<_> = harness.get_all_by_role(Role::CheckBox).collect();
+        boxes[index].click();
+        harness.run_steps(3);
+    }
+    assert_eq!(harness.state().storage.selected().len(), 1);
+
+    click(&mut harness, Msg::StPreviewDelete);
+    wait_for_fix(&mut harness);
+    assert!(harness.state().pending_preview.is_some());
+    assert!(dir.join("one.bin").exists() && dir.join("two.bin").exists());
+    screenshot(&mut harness, "id-storage-preview");
+    click(&mut harness, Msg::ReConfirm);
+    wait_for_fix(&mut harness);
+    assert!(dir.join("one.bin").exists() != dir.join("two.bin").exists());
+    assert!(harness.state().storage.selected().is_empty());
+    let report = harness.state().storage.report().unwrap();
+    assert!(report.duplicates.is_empty() && report.largest.len() == 1);
+
+    // Leaves nothing in the Recycle Bin.
+    click(&mut harness, Msg::NavRemediate);
+    click(&mut harness, Msg::ReRollback);
+    wait_for_fix(&mut harness);
+    assert!(dir.join("one.bin").exists() && dir.join("two.bin").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn storage_lists_render_with_a_selection() {
+    for (language, dark_mode) in [(Locale::En, false), (Locale::Id, true), (Locale::Th, true)] {
+        let mut harness = harness(language, dark_mode, [1240.0, 800.0]);
+        harness.state_mut().active_tab = AppTab::Storage;
+        let file = storage::tests::report().duplicates[0].files[0]
+            .stamp
+            .clone();
+        harness.state_mut().storage.toggle(&file);
+        for (name, tab) in [
+            ("duplicates", StorageTab::Duplicates),
+            ("files", StorageTab::LargestFiles),
+            ("folders", StorageTab::LargestFolders),
+        ] {
+            harness.state_mut().storage.tab = tab;
+            harness.run_steps(3);
+            harness.get_by_role_and_label(Role::Button, language.t(Msg::StPreviewDelete));
+            screenshot(&mut harness, &format!("{}-storage-{name}", language.code()));
+        }
+    }
 }

@@ -295,7 +295,7 @@ pub fn path_label(ui: &mut Ui, text: &str) {
     }
 }
 
-fn shorten_middle(text: &str, max: usize) -> String {
+pub fn shorten_middle(text: &str, max: usize) -> String {
     let count = text.chars().count();
     if count <= max {
         return text.to_string();

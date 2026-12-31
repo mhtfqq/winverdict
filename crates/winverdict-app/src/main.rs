@@ -6,6 +6,7 @@ mod fonts;
 mod icon;
 mod settings;
 mod state;
+mod storage;
 mod theme;
 #[cfg(test)]
 mod ui_tests;

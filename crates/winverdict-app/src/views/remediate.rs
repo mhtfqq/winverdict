@@ -5,6 +5,13 @@ use egui::{Color32, CornerRadius, Frame, Margin, RichText, Stroke, Ui};
 use winverdict_core::{AuditReport, Msg, StartupSource, human_bytes};
 use winverdict_remediate::{DryRunPreview, SafeActionKind};
 
+const PREVIEW_SEEN: &str = "preview_seen";
+
+/// Lets the next preview scroll into view, even if it looks like the previous one.
+pub fn forget_seen_preview(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<String>(egui::Id::unique(PREVIEW_SEEN)));
+}
+
 pub fn show(app: &mut WinVerdictApp, ui: &mut Ui) {
     let locale = app.locale();
     ui.horizontal(|ui| {
@@ -51,7 +58,7 @@ pub fn show(app: &mut WinVerdictApp, ui: &mut Ui) {
     journal(app, ui);
 }
 
-fn preview_card(app: &mut WinVerdictApp, ui: &mut Ui, preview: &DryRunPreview) {
+pub(super) fn preview_card(app: &mut WinVerdictApp, ui: &mut Ui, preview: &DryRunPreview) {
     let locale = app.locale();
     let accent = if preview.reversible {
         theme::CYAN
@@ -126,7 +133,7 @@ fn preview_card(app: &mut WinVerdictApp, ui: &mut Ui, preview: &DryRunPreview) {
         });
     });
     // Bring the preview into view when it was requested further down the page.
-    let seen = egui::Id::unique("preview_seen");
+    let seen = egui::Id::unique(PREVIEW_SEEN);
     let key = preview.title(locale) + &preview.target;
     if ui.data(|d| d.get_temp::<String>(seen)).as_ref() != Some(&key) {
         response.response.scroll_to_me(Some(egui::Align::TOP));
