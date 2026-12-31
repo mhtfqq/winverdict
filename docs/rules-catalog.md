@@ -1,4 +1,4 @@
-# WinVerdict Diagnostic Rules Catalog (`v1.1` — All 9 Domains, 35 Rules)
+# WinVerdict Diagnostic Rules Catalog (9 Domains, 35 Rules)
 
 Every rule in `winverdict-engine` is pure, deterministic, and stateless—operating exclusively on a captured `TelemetrySnapshot`. Titles, summaries and recommendations are available in English, Indonesian and Thai (`winverdict-core/src/i18n/findings.rs`); rule IDs, variant keys and evidence stay identical in every language.
 
@@ -44,6 +44,7 @@ Every rule in `winverdict-engine` is pure, deterministic, and stateless—operat
 
 - Every domain starts at 100 and loses the score impact of its findings. The overall score is the weighted average of the domains that could be measured.
 - A report with at least one Critical finding never scores above 89, so it cannot be labelled "Healthy".
+- Weights: Storage 18, Memory 16, Boot 14, Process 14, CPU 12, Kernel 8, GPU 8, Power 5, Network/OS 5.
 - If no domain could be measured, the score is 0 instead of a misleading 100.
 
 ## Findings With a Safe Fix

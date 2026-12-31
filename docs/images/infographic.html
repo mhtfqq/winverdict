@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<!-- Source of infographic.png. Render: msedge --headless --hide-scrollbars --screenshot=infographic.png -->
+<!-- --window-size=1600,<page height> infographic.html -->
+<html lang="en">
+<meta charset="utf-8">
+<title>WinVerdict infographic</title>
+<style>
+:root{--bg:#0b1118;--card:#151d28;--line:#273242;--ink:#eef3f9;--soft:#a9b6c6;--cyan:#22b8d4;--blue:#3987e5;--green:#19b87d}
+*{box-sizing:border-box;margin:0}
+body{width:1600px;background:var(--bg);color:var(--ink);font:22px/1.42 "Segoe UI",sans-serif;padding:72px}
+h1{font-size:104px;line-height:1;font-weight:700;letter-spacing:-3px}
+h2{font-size:44px;line-height:1.15;font-weight:650;letter-spacing:-.8px;margin-bottom:10px}
+h3{font-size:26px;font-weight:650;line-height:1.25}
+p{color:var(--soft)}
+section{margin-top:84px}
+.lead{font-size:24px;margin-bottom:32px;max-width:1150px}
+.hero{display:grid;grid-template-columns:600px 1fr;gap:56px;align-items:center}
+.hero .tag{font-size:38px;line-height:1.22;color:var(--ink);margin:26px 0 20px}
+img{display:block;width:100%;border-radius:12px;border:1px solid var(--line)}
+.stats{display:grid;grid-template-columns:repeat(5,1fr);border-block:1px solid var(--line);margin-top:64px;padding:32px 0}
+.stats div+div{border-left:1px solid var(--line);padding-left:32px}
+.stats b{display:block;font-size:68px;line-height:1.05;font-weight:650;color:var(--cyan)}
+.stats span{color:var(--soft)}
+.flow{display:grid;grid-template-columns:repeat(5,1fr);gap:36px}
+.flow div{position:relative;border-top:3px solid var(--blue);padding-top:20px}
+.flow div:nth-child(n+4){border-color:var(--green)}
+.flow div:before{content:"";position:absolute;top:-10px;left:0;width:17px;height:17px;border-radius:50%;background:inherit;background:var(--blue);box-shadow:0 0 0 5px var(--bg)}
+.flow div:nth-child(n+4):before{background:var(--green)}
+.flow p,.cols p{font-size:20px;margin-top:6px}
+.key{margin-top:24px;font-size:20px;color:var(--soft)}
+.key i{display:inline-block;width:13px;height:13px;border-radius:50%;margin:0 8px 0 0}
+.key span+span{margin-left:36px}
+table{width:100%;border-collapse:collapse}
+th{font-size:18px;font-weight:400;color:var(--soft);text-align:left;padding:0 0 10px}
+td{border-top:1px solid var(--line);padding:13px 0;vertical-align:middle}
+td:first-child{font-weight:650;width:270px}
+.n{width:100px;font-variant-numeric:tabular-nums}
+.w{width:420px}
+.bar{display:inline-block;height:14px;background:var(--blue);border-radius:0 4px 4px 0;margin-right:12px;vertical-align:middle}
+td:last-child{color:var(--soft);font-size:20px}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:56px}
+.cols img{margin-top:28px}
+.cols p.big{font-size:52px;font-weight:650;line-height:1.1;color:var(--cyan);margin:14px 0 10px}
+.cols p.feature{font-size:21px}
+.safe{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:48px}
+.safe .cols>div{display:grid;gap:18px;align-content:start}
+.safe li{list-style:none;padding-left:40px;position:relative;color:var(--soft)}
+.safe li b{color:var(--ink);font-weight:650}
+.safe li:before{position:absolute;left:0;top:0;font-weight:700;content:"✓";color:var(--green)}
+.safe .no li:before{content:"✕";color:#f0716d}
+footer{margin-top:56px;color:var(--soft);font-size:18px}
+</style>
+<header class="hero">
+  <div>
+    <h1>WinVerdict</h1>
+    <p class="tag">Find out why Windows 11 is slow, with proof.</p>
+    <p>A free, open-source performance auditor in pure Rust. It measures first, explains what it found, and changes nothing unless you confirm it.</p>
+  </div>
+  <img src="overview.png" alt="">
+</header>
+<div class="stats">
+  <div><b>35</b><span>diagnostic rules</span></div>
+  <div><b>9</b><span>areas of Windows</span></div>
+  <div><b>3</b><span>languages: EN, ID, TH</span></div>
+  <div><b>10 MB</b><span>one executable</span></div>
+  <div><b>0</b><span>network connections</span></div>
+</div>
+
+<section>
+  <h2>From measurement to a confirmed fix</h2>
+  <p class="lead">An audit only reads. Fixes are a separate step that you start yourself.</p>
+  <div class="flow">
+    <div><h3>Measure</h3><p>Reads performance counters, event logs and hardware data directly from Windows.</p></div>
+    <div><h3>Judge</h3><p>35 fixed rules compare every value with a documented threshold.</p></div>
+    <div><h3>Explain</h3><p>Each finding shows its evidence, its effect on the score and a recommendation.</p></div>
+    <div><h3>Preview</h3><p>A dry run lists exactly what a fix would change.</p></div>
+    <div><h3>Fix and undo</h3><p>Startup, WSL2 and moved files can be rolled back. Cache cleanup is permanent.</p></div>
+  </div>
+  <p class="key"><span><i style="background:var(--blue)"></i>Audit, read-only</span><span><i style="background:var(--green)"></i>Optional, only after you confirm</span></p>
+</section>
+
+<section>
+  <h2>What the Health Score is made of</h2>
+  <p class="lead">Nine areas, weighted by their share of the score. Areas that a PC cannot measure are left out.</p>
+  <table>
+    <tr><th>Area<th>Rules<th>Weight in the score<th>Evidence, for example
+    <tr><td>Storage<td class="n">5<td class="w"><i class="bar" style="width:324px"></i>18%<td>Free space, disk latency, TRIM, drive temperature
+    <tr><td>Memory<td class="n">5<td class="w"><i class="bar" style="width:288px"></i>16%<td>Hard page faults, commit charge, single-channel RAM
+    <tr><td>Boot and startup<td class="n">5<td class="w"><i class="bar" style="width:252px"></i>14%<td>Boot time in ms, apps that Windows blamed for delays
+    <tr><td>Processes<td class="n">3<td class="w"><i class="bar" style="width:252px"></i>14%<td>CPU, RAM and disk use of each process
+    <tr><td>CPU<td class="n">3<td class="w"><i class="bar" style="width:216px"></i>12%<td>Clock limits, processor queue, Memory Integrity
+    <tr><td>Kernel and drivers<td class="n">3<td class="w"><i class="bar" style="width:144px"></i>8%<td>DPC and interrupt time, hardware errors, crashes
+    <tr><td>GPU and display<td class="n">4<td class="w"><i class="bar" style="width:144px"></i>8%<td>VRAM use, a 144 Hz display running at 60 Hz
+    <tr><td>Power and battery<td class="n">3<td class="w"><i class="bar" style="width:90px"></i>5%<td>Battery wear, power plan, standby wake-ups
+    <tr><td>Network and reliability<td class="n">4<td class="w"><i class="bar" style="width:90px"></i>5%<td>Packet errors, disk errors, repeated app crashes
+  </table>
+</section>
+
+<section class="cols">
+  <div>
+    <h2>File Search</h2>
+    <p class="big">under 0.1 s</p>
+    <p class="feature">per search among 2.2 million names on one drive*. Results appear while you type, from an index that follows changes on the drive.</p>
+    <img src="search.png" alt="">
+  </div>
+  <div>
+    <h2>Storage Analyzer</h2>
+    <p class="big">full content compared</p>
+    <p class="feature">Duplicates count only if the SHA-256 of their complete content matches. It also lists the largest files and folders.</p>
+    <img src="storage.png" alt="">
+  </div>
+</section>
+
+<section class="safe">
+  <h2>Built to be trusted</h2>
+  <div class="cols" style="margin-top:28px">
+    <div>
+      <li><b>Runs as a Standard User.</b> Administrator mode is optional.</li>
+      <li><b>Selected files go to the Recycle Bin.</b> One copy of every duplicate always stays.</li>
+      <li><b>Reports can be anonymized</b> before you share them.</li>
+      <li><b>Every Windows API is listed</b> in SECURITY.md.</li>
+    </div>
+    <div class="no">
+      <li><b>No placebo tweaks.</b> No Registry “boosters” or RAM flushing.</li>
+      <li><b>No telemetry.</b> No networking library is included.</li>
+      <li><b>No hidden scripts.</b> No PowerShell, CMD or WMIC.</li>
+      <li><b>No disabled services.</b> System-wide settings stay untouched.</li>
+    </div>
+  </div>
+</section>
+<footer>WinVerdict 1.3.0. MIT or Apache-2.0. Screenshots show example data. * Measured on one test laptop, after the first listing, which took 18 to 64 seconds for that drive.</footer>
+</html>

@@ -9,6 +9,10 @@ All notable changes to **WinVerdict** are documented in this file.
   - Names are kept in an index in memory, which follows the change notifications of Windows. On the test laptop, searching 2.2 million names on one drive takes about 0.1 seconds.
   - Indexing starts when the tab is opened for the first time, and results appear while it runs. The index is stored in `%LOCALAPPDATA%\WinVerdict\search_index`, so later sessions can search right away. With 3.1 million names it takes about 200 MB of memory and 100 MB on the drive.
 
+### Documentation
+- New [user guide](docs/user-guide.md), infographic and screenshots, and a shorter README. It now states clearly that cache cleanup cannot be undone.
+- `Cargo.lock` is part of the repository, so every build uses the same dependency versions.
+
 ## [1.2.1] - 2026-12-31
 
 ### Added

@@ -42,6 +42,21 @@ WinVerdict is structured as five focused crates to maintain a strict boundary be
    - Rendering: Direct3D 12 on the integrated GPU with small memory blocks, OpenGL as fallback. Vulkan is excluded because outdated Intel drivers crash inside it. A covered or hidden window is not redrawn.
    - Fonts: egui's built-in fonts, with `leelawui.ttf`, `tahoma.ttf` or `segoeui.ttf` from the Windows font folder as fallback for Thai.
 
+## Data Flow
+
+```mermaid
+flowchart LR
+    win["Windows APIs"] --> collectors
+    collectors -- TelemetrySnapshot --> engine
+    engine -- AuditReport --> app
+    app -- confirmed preview --> remediate
+    remediate -- previous state --> journal["Undo Journal"]
+    collectors -- names and files --> app
+    engine --> exports["JSON, Markdown, HTML"]
+```
+
+All five crates share the types of `winverdict-core`.
+
 ## Language-Invariant Data
 
 Snapshots store the canonical English text of each finding together with a stable `variant` key and its parameters. Reports are localized only when they are displayed or rendered as Markdown/HTML. JSON exports, rule IDs and Before/After matching are therefore identical in every language, and a report saved in Thai can be compared with one saved in English. Findings from version 1.0 snapshots have no variant key; they keep their stored English text and are matched by rule ID.
