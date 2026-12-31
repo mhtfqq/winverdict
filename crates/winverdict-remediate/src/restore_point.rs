@@ -1,15 +1,23 @@
+use crate::types::RemediationError;
+use winverdict_core::Msg;
+
 /// Creates a native Windows System Restore Point via `srclient.dll!SRSetRestorePointW`.
+/// Returns its sequence number.
+///
 /// Requires Administrator elevation and System Protection enabled on the OS volume.
 #[cfg(windows)]
-pub fn create_system_restore_point(description: &str) -> Result<String, String> {
+pub fn create_system_restore_point(description: &str) -> Result<i64, RemediationError> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use windows::Win32::Foundation::FreeLibrary;
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-    use windows::core::{PCWSTR, s};
+    use windows::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
+    use windows::core::{s, w};
 
     // Official Microsoft SRRestorePtApi.h packed struct layout (pack(1))
     const BEGIN_SYSTEM_CHANGE: u32 = 100;
+    const END_SYSTEM_CHANGE: u32 = 101;
     const MODIFY_SETTINGS: u32 = 12;
 
     #[repr(C, packed)]
@@ -30,13 +38,9 @@ pub fn create_system_restore_point(description: &str) -> Result<String, String> 
     type SrSetRestorePointWFn =
         unsafe extern "system" fn(*const RestorePointInfoW, *mut StateMgrStatus) -> i32;
 
-    let dll_name: Vec<u16> = OsStr::new("srclient.dll")
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let module = unsafe { LoadLibraryW(PCWSTR(dll_name.as_ptr())) }.map_err(|_| {
-        "Could not load srclient.dll (System Restore client unavailable).".to_string()
-    })?;
+    // Restricting the search to System32 rules out a planted DLL next to the executable.
+    let module = unsafe { LoadLibraryExW(w!("srclient.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
+        .map_err(|e| RemediationError::with(Msg::ErrRestoreFailed, e))?;
 
     struct LibGuard(windows::Win32::Foundation::HMODULE);
     impl Drop for LibGuard {
@@ -49,7 +53,7 @@ pub fn create_system_restore_point(description: &str) -> Result<String, String> 
     let _guard = LibGuard(module);
 
     let proc = unsafe { GetProcAddress(module, s!("SRSetRestorePointW")) }
-        .ok_or_else(|| "SRSetRestorePointW export not found in srclient.dll.".to_string())?;
+        .ok_or_else(|| RemediationError::with(Msg::ErrRestoreFailed, "SRSetRestorePointW"))?;
     let func: SrSetRestorePointWFn = unsafe { std::mem::transmute(proc) };
 
     let mut desc_buf = [0u16; 256];
@@ -57,7 +61,7 @@ pub fn create_system_restore_point(description: &str) -> Result<String, String> 
         desc_buf[i] = unit;
     }
 
-    let info = RestorePointInfoW {
+    let mut info = RestorePointInfoW {
         dw_event_type: BEGIN_SYSTEM_CHANGE,
         dw_restore_pt_type: MODIFY_SETTINGS,
         ll_sequence_number: 0,
@@ -70,26 +74,25 @@ pub fn create_system_restore_point(description: &str) -> Result<String, String> 
     let seq = status.ll_sequence_number;
 
     if ok != 0 && status_code == 0 {
-        Ok(format!(
-            "Created Windows System Restore Point #{seq} (`{description}`)."
-        ))
-    } else if status_code == 5 {
-        Err("Creating a Windows System Restore Point requires Administrator mode.".to_string())
-    } else if status_code == 1058 {
-        Err("Windows System Protection / Volume Shadow Copy service is currently disabled on this PC.".to_string())
-    } else if status_code == 1359 {
-        Err(
-            "Windows throttles restore point creation to once every 24 hours by default."
-                .to_string(),
-        )
-    } else {
-        Err(format!(
-            "Windows System Restore returned status code {status_code}."
-        ))
+        if seq <= 0 {
+            return Err(RemediationError::new(Msg::ErrRestoreThrottled));
+        }
+        // Nothing is installed between begin and end; this only closes the change set.
+        info.dw_event_type = END_SYSTEM_CHANGE;
+        info.ll_sequence_number = seq;
+        let mut end_status = StateMgrStatus::default();
+        unsafe { func(&info, &mut end_status) };
+        return Ok(seq);
     }
+    Err(match status_code {
+        5 => RemediationError::new(Msg::ErrRestoreNeedsAdmin),
+        1058 => RemediationError::new(Msg::ErrRestoreDisabled),
+        1359 => RemediationError::new(Msg::ErrRestoreThrottled),
+        code => RemediationError::with(Msg::ErrRestoreFailed, code),
+    })
 }
 
 #[cfg(not(windows))]
-pub fn create_system_restore_point(_description: &str) -> Result<String, String> {
-    Err("Windows System Restore Points are only supported on Windows.".to_string())
+pub fn create_system_restore_point(_description: &str) -> Result<i64, RemediationError> {
+    Err(RemediationError::new(Msg::ErrUnsupported))
 }

@@ -1,14 +1,16 @@
-use crate::journal::new_entry_id;
-use crate::types::{
-    DryRunPreview, ExecutionOutcome, JournalEntry, RiskTier, RollbackPayload, SafeActionKind,
-};
-use chrono::Utc;
+use crate::types::{DryRunPreview, RemediationError, SafeActionKind};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use winverdict_core::Msg;
+use winverdict_core::fsutil::{atomic_write, read_to_string_limited};
 
-pub fn default_wslconfig_path() -> Result<PathBuf, String> {
-    let profile = std::env::var("USERPROFILE")
-        .map_err(|_| "Could not resolve %USERPROFILE% environment variable.".to_string())?;
-    Ok(PathBuf::from(profile).join(".wslconfig"))
+const MAX_WSLCONFIG_BYTES: u64 = 1024 * 1024;
+
+pub fn default_wslconfig_path() -> Option<PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join(".wslconfig"))
 }
 
 /// Computes a conservative WSL2 RAM cap (~30% of host RAM, clamped to 4..=16 GB).
@@ -36,6 +38,13 @@ pub fn render_updated_wslconfig(
              autoMemoryReclaim={auto_reclaim}\n"
         );
     };
+
+    // Keep a byte order mark in front and the line ending style of the file.
+    let (bom, old) = match old.strip_prefix('\u{feff}') {
+        Some(rest) => ("\u{feff}", rest),
+        None => ("", old),
+    };
+    let newline = if old.contains("\r\n") { "\r\n" } else { "\n" };
 
     let mut out_lines: Vec<String> = Vec::new();
     let mut section = String::new();
@@ -97,107 +106,61 @@ pub fn render_updated_wslconfig(
         out_lines.push(format!("autoMemoryReclaim={auto_reclaim}"));
     }
 
-    let mut joined = out_lines.join("\n");
+    let mut joined = format!("{bom}{}", out_lines.join(newline));
     if !joined.ends_with('\n') {
-        joined.push('\n');
+        joined.push_str(newline);
     }
     joined
 }
 
-pub fn preview_write_wslconfig(
-    target_path: &Path,
+/// Current content, or `None` if the file does not exist. Any other problem is an error, so an
+/// unreadable configuration is never replaced.
+pub(crate) fn read_existing(path: &Path) -> Result<Option<String>, RemediationError> {
+    match read_to_string_limited(path, MAX_WSLCONFIG_BYTES) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(RemediationError::with(Msg::ErrWslUnreadable, e)),
+    }
+}
+
+pub(crate) fn preview(
+    path: &Path,
     memory_gb: u32,
     auto_reclaim: &str,
-) -> DryRunPreview {
-    let existing = std::fs::read_to_string(target_path).ok();
+) -> Result<DryRunPreview, RemediationError> {
+    let existing = read_existing(path)?;
     let rendered = render_updated_wslconfig(existing.as_deref(), memory_gb, auto_reclaim);
-
-    let mut affected = vec![format!("Target File: {}", target_path.display())];
-    for line in rendered.lines() {
-        affected.push(format!("  {line}"));
-    }
-
-    DryRunPreview {
-        action: SafeActionKind::ConfigureWslConfig {
+    Ok(DryRunPreview::new(
+        SafeActionKind::ConfigureWslConfig {
             memory_gb,
             auto_reclaim: auto_reclaim.to_string(),
         },
-        risk_tier: RiskTier::Safe,
-        reversible: true,
-        title: format!("Configure WSL2 Memory Cap ({memory_gb}GB + {auto_reclaim} reclaim)"),
-        summary: format!(
-            "Writes or updates `{}` to cap WSL2 VM RAM at {memory_gb}GB and enable `{auto_reclaim}` memory reclamation. Full prior contents are stored in the Undo Journal.",
-            target_path.display()
-        ),
-        affected_items: affected,
-        estimated_reclaim_bytes: None,
-        warnings: vec!["Takes effect on next WSL2 restart (`wsl --shutdown`).".to_string()],
-    }
+        path.display().to_string(),
+        rendered.lines().map(str::to_string).collect(),
+    ))
 }
 
-pub fn execute_write_wslconfig(
-    target_path: &Path,
-    memory_gb: u32,
-    auto_reclaim: &str,
-) -> Result<ExecutionOutcome, String> {
-    let previous_content = std::fs::read_to_string(target_path).ok();
-    let updated = render_updated_wslconfig(previous_content.as_deref(), memory_gb, auto_reclaim);
-
-    if let Some(parent) = target_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to prepare directory for .wslconfig: {e}"))?;
-    }
-
-    // Write a companion .bak copy if an original file existed
-    if let Some(old) = &previous_content {
-        let mut bak = target_path.as_os_str().to_os_string();
-        bak.push(".winverdict.bak");
-        let _ = std::fs::write(PathBuf::from(bak), old);
-    }
-
-    std::fs::write(target_path, &updated)
-        .map_err(|e| format!("Failed to write {}: {e}", target_path.display()))?;
-
-    let summary = format!(
-        "Configured WSL2 memory={memory_gb}GB and autoMemoryReclaim={auto_reclaim} in `{}`.",
-        target_path.display()
-    );
-    let entry = JournalEntry {
-        id: new_entry_id("wslconfig"),
-        timestamp: Utc::now(),
-        title: format!("Configure .wslconfig ({memory_gb}GB)"),
-        detail: summary.clone(),
-        reversible: true,
-        rolled_back: false,
-        rolled_back_at: None,
-        rollback_payload: RollbackPayload::WslConfigFile {
-            path: target_path.to_string_lossy().to_string(),
-            previous_content,
+/// Writes the new content, or removes the file if there was none before.
+pub(crate) fn write(path: &Path, content: Option<&str>) -> Result<(), RemediationError> {
+    match content {
+        Some(text) => atomic_write(path, text.as_bytes()),
+        None => match std::fs::remove_file(path) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
         },
-    };
-
-    Ok(ExecutionOutcome {
-        summary,
-        bytes_reclaimed: 0,
-        items_affected: 1,
-        items_skipped: 0,
-        journal_entry: entry,
-    })
+    }
+    .map_err(|e| RemediationError::with(Msg::ErrWriteFile, e))
 }
 
-pub fn rollback_wslconfig(
-    target_path: &Path,
-    previous_content: Option<&str>,
-) -> Result<(), String> {
-    match previous_content {
-        Some(old) => std::fs::write(target_path, old)
-            .map_err(|e| format!("Failed to restore previous .wslconfig: {e}")),
-        None => {
-            if target_path.exists() {
-                std::fs::remove_file(target_path)
-                    .map_err(|e| format!("Failed to remove created .wslconfig: {e}"))?;
-            }
-            Ok(())
+/// Keeps a copy of the current file next to it before a rollback, because it may contain edits
+/// made after WinVerdict changed it.
+pub(crate) fn back_up(path: &Path) -> Result<(), RemediationError> {
+    let mut backup = path.as_os_str().to_os_string();
+    backup.push(".winverdict.bak");
+    match std::fs::copy(path, backup) {
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            Err(RemediationError::with(Msg::ErrWriteFile, e))
         }
+        _ => Ok(()),
     }
 }
