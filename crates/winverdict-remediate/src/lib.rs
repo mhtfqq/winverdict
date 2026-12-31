@@ -2,10 +2,12 @@
 //!
 //! [`Remediator`] is the only way to change the system: it executes nothing but a
 //! [`DryRunPreview`] it created itself, and it persists the previous state of a reversible change
-//! in the [`UndoJournal`] before touching anything.
+//! in the [`UndoJournal`] before touching anything. Files moved to the Recycle Bin are journaled
+//! right after the move, because Windows only then reports where they are.
 
 mod cleanup;
 mod journal;
+mod recycle;
 mod restore_point;
 mod startup;
 mod types;
@@ -13,16 +15,18 @@ mod wsl;
 
 pub use cleanup::{is_path_in_safe_allowlist, preview_clean_bucket, preview_empty_recycle_bin};
 pub use journal::{UndoJournal, default_journal_path};
+pub use recycle::preview_recycle_files;
 pub use restore_point::create_system_restore_point;
 pub use startup::StartupKeys;
 pub use types::{
-    ActionStats, DryRunPreview, JournalEntry, RemediationError, RiskTier, RollbackPayload,
-    SafeActionKind,
+    ActionStats, DryRunPreview, JournalEntry, RecycledFile, RemediationError, RiskTier,
+    RollbackPayload, SafeActionKind,
 };
 pub use wsl::{default_wslconfig_path, recommended_wsl_memory_gb, render_updated_wslconfig};
 
 use std::path::{Path, PathBuf};
 use winverdict_core::Msg;
+use winverdict_core::space::FileStamp;
 
 /// Executes previews and rollbacks against a set of system locations.
 #[derive(Debug, Clone)]
@@ -112,6 +116,9 @@ impl Remediator {
                     wsl::write(path, Some(&updated))
                 })
             }
+            SafeActionKind::RecycleFiles { files, duplicates } => {
+                recycle_files(journal, files, duplicates)
+            }
         }
     }
 
@@ -148,6 +155,17 @@ impl Remediator {
                 wsl::back_up(expected)?;
                 wsl::write(expected, previous_content.as_deref())?;
             }
+            RollbackPayload::RecycledFiles { files } => {
+                let failed = recycle::restore(files);
+                if let Some(first) = failed.first() {
+                    let error = RemediationError::with(Msg::ErrRecycleRestore, &first.file.path);
+                    // The remaining files can be tried again later.
+                    journal.entries[index].rollback_payload =
+                        RollbackPayload::RecycledFiles { files: failed };
+                    journal.save()?;
+                    return Err(error);
+                }
+            }
             RollbackPayload::NonReversibleCacheCleanup => {
                 return Err(RemediationError::new(Msg::ErrNotReversible));
             }
@@ -157,6 +175,35 @@ impl Remediator {
         journal.entries[index].rolled_back_at = Some(chrono::Utc::now());
         journal.save()
     }
+}
+
+fn recycle_files(
+    journal: &mut UndoJournal,
+    files: &[FileStamp],
+    duplicates: &[Vec<FileStamp>],
+) -> Result<JournalEntry, RemediationError> {
+    let entry = |recycled: Vec<RecycledFile>| {
+        let stats = ActionStats {
+            items: recycled.len() as u64,
+            skipped: (files.len() - recycled.len()) as u64,
+            bytes: recycled.iter().map(|f| f.file.bytes).sum(),
+        };
+        let action = SafeActionKind::RecycleFiles {
+            files: recycled.iter().map(|f| f.file.clone()).collect(),
+            duplicates: Vec::new(),
+        };
+        JournalEntry::new(
+            action,
+            stats,
+            RollbackPayload::RecycledFiles { files: recycled },
+        )
+    };
+    // The locations in the Recycle Bin are only known afterwards, but a journal that cannot be
+    // written must stop the action before it starts.
+    journal.save()?;
+    let entry = entry(recycle::recycle(files, duplicates)?);
+    journal.record(entry.clone())?;
+    Ok(entry)
 }
 
 fn record_irreversible(

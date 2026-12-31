@@ -1,6 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use winverdict_core::space::FileStamp;
 use winverdict_core::{Locale, Msg, human_bytes};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +71,13 @@ pub enum SafeActionKind {
         memory_gb: u32,
         auto_reclaim: String,
     },
+    /// Moves files the user selected to the Recycle Bin.
+    RecycleFiles {
+        files: Vec<FileStamp>,
+        /// Complete groups of identical files that `files` belong to. Not journaled.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        duplicates: Vec<Vec<FileStamp>>,
+    },
 }
 
 impl SafeActionKind {
@@ -87,13 +95,16 @@ impl SafeActionKind {
                 memory_gb,
                 auto_reclaim,
             } => locale.f(Msg::FixWslTitle, &[memory_gb, auto_reclaim]),
+            Self::RecycleFiles { files, .. } => locale.f(Msg::FixFilesTitle, &[&files.len()]),
         }
     }
 
     pub const fn is_reversible(&self) -> bool {
         matches!(
             self,
-            Self::ToggleUserStartup { .. } | Self::ConfigureWslConfig { .. }
+            Self::ToggleUserStartup { .. }
+                | Self::ConfigureWslConfig { .. }
+                | Self::RecycleFiles { .. }
         )
     }
 
@@ -106,6 +117,9 @@ impl SafeActionKind {
             Self::EmptyRecycleBin => locale.f(Msg::FixRecycleDone, &[&size, &stats.items]),
             Self::ToggleUserStartup { .. } => locale.t(Msg::FixStartupDone).to_string(),
             Self::ConfigureWslConfig { .. } => locale.t(Msg::FixWslDone).to_string(),
+            Self::RecycleFiles { .. } => {
+                locale.f(Msg::FixFilesDone, &[&stats.items, &size, &stats.skipped])
+            }
         }
     }
 }
@@ -164,6 +178,7 @@ impl DryRunPreview {
             SafeActionKind::ConfigureWslConfig { .. } => {
                 locale.f(Msg::FixWslSummary, &[&self.target])
             }
+            SafeActionKind::RecycleFiles { .. } => locale.f(Msg::FixFilesSummary, &[&items, &size]),
         }
     }
 
@@ -181,8 +196,22 @@ impl DryRunPreview {
             SafeActionKind::ConfigureWslConfig { .. } => {
                 vec![locale.t(Msg::FixWslWarning).to_string()]
             }
+            SafeActionKind::RecycleFiles { .. } => {
+                let mut out = vec![locale.t(Msg::FixFilesWarning).to_string()];
+                if self.stats.skipped > 0 {
+                    out.push(locale.f(Msg::FixFilesSkipped, &[&self.stats.skipped]));
+                }
+                out
+            }
         }
     }
+}
+
+/// A file and the place it has in the Recycle Bin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecycledFile {
+    pub file: FileStamp,
+    pub recycled_path: String,
 }
 
 /// Exact inverse data stored in the Undo Journal for lossless rollback.
@@ -196,6 +225,9 @@ pub enum RollbackPayload {
     WslConfigFile {
         path: String,
         previous_content: Option<String>,
+    },
+    RecycledFiles {
+        files: Vec<RecycledFile>,
     },
     NonReversibleCacheCleanup,
 }
