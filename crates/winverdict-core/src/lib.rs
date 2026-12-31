@@ -16,11 +16,11 @@ pub use finding::Finding;
 pub use i18n::{FindingKey, Locale, Msg};
 pub use report::{AuditReport, DomainScore, MetricDelta, MetricKind, SnapshotDiff, VerdictBand};
 pub use snapshot::{
-    AppReliabilityCluster, BootDegradationEvent, BootTelemetry, CpuTelemetry, DisplayModeInfo,
-    GpuAdapterInfo, GpuTelemetry, KernelCrashEvent, KernelTelemetry, MemoryDimmInfo,
-    MemoryTelemetry, NetworkAdapterInfo, NetworkReliabilityTelemetry, PhysicalDriveInfo,
-    PowerTelemetry, ProbeOutcome, ProcessResourceOutlier, ProcessSample, ProcessTelemetry,
-    ReclaimableBucket, SNAPSHOT_SCHEMA_VERSION, ScheduledTaskEntry, ServiceEntry,
+    AppReliabilityCluster, BootDegradationEvent, BootTelemetry, BugCheck, CpuTelemetry,
+    DisplayModeInfo, GpuAdapterInfo, GpuTelemetry, KernelCrashEvent, KernelTelemetry,
+    MemoryDimmInfo, MemoryTelemetry, NetworkAdapterInfo, NetworkReliabilityTelemetry,
+    PhysicalDriveInfo, PowerTelemetry, ProbeOutcome, ProcessResourceOutlier, ProcessSample,
+    ProcessTelemetry, ReclaimableBucket, SNAPSHOT_SCHEMA_VERSION, ScheduledTaskEntry, ServiceEntry,
     ShellExtensionEntry, ShellExtensionKind, StartupItem, StartupSource, StorageTelemetry,
     SystemIdentity, TelemetrySnapshot, VolumeInfo,
 };

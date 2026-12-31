@@ -529,6 +529,23 @@ finding_catalog! {
             "ตรวจมินิดัมป์ล่าสุดด้วย WinDbg (`!analyze -v`) ยกเลิกการ undervolt CPU หรือโอเวอร์คล็อก RAM ที่ไม่เสถียร และอัปเดต BIOS พร้อมไดรเวอร์ชิปเซ็ต/GPU",
         ],
     }
+    KernelCrashIdentified = "KERN-003/bugcheck" ("KERN-003") {
+        title: [
+            "Windows Crashed: {0}",
+            "Windows Mengalami Crash: {0}",
+            "Windows ขัดข้อง: {0}",
+        ],
+        summary: [
+            "The Windows event log contains this stop code for the latest crash (blue screen) of the last 30 days. If a graphics card is named, the crash data refers to it. That does not prove whether its driver or the hardware is at fault.",
+            "Event log Windows mencatat kode stop ini untuk crash (layar biru) terbaru dalam 30 hari terakhir. Bila nama kartu grafis disebutkan, data crash merujuk ke perangkat itu. Ini belum membuktikan apakah penyebabnya driver atau perangkat kerasnya.",
+            "บันทึกเหตุการณ์ของ Windows มีรหัสหยุดนี้สำหรับการขัดข้อง (จอฟ้า) ล่าสุดใน 30 วันที่ผ่านมา หากมีชื่อการ์ดจอ แสดงว่าข้อมูลการขัดข้องอ้างถึงการ์ดนั้น แต่ยังไม่ยืนยันว่าสาเหตุคือไดรเวอร์หรือฮาร์ดแวร์",
+        ],
+        recommendation: [
+            "If a graphics card is named, first update its driver from the website of the GPU or PC manufacturer. Otherwise look up the stop code and update BIOS and drivers. Revert overclocks and undervolts. If crashes continue, inspect the minidump with WinDbg (`!analyze -v`).",
+            "Bila nama kartu grafis disebutkan, perbarui dulu drivernya dari situs pembuat GPU atau PC. Bila tidak, cari arti kode stop tersebut, lalu perbarui BIOS dan driver. Batalkan overclock dan undervolt. Bila crash berlanjut, periksa minidump dengan WinDbg (`!analyze -v`).",
+            "หากมีชื่อการ์ดจอ ให้อัปเดตไดรเวอร์จากเว็บไซต์ของผู้ผลิต GPU หรือพีซีก่อน หากไม่มี ให้ค้นหารหัสหยุดนั้น แล้วอัปเดต BIOS และไดรเวอร์ ยกเลิกการโอเวอร์คล็อกและ undervolt หากยังขัดข้องอยู่ ให้ตรวจมินิดัมป์ด้วย WinDbg (`!analyze -v`)",
+        ],
+    }
     CorrectedHardwareErrors = "KERN-003/corrected" ("KERN-003") {
         title: [
             "{0} Corrected Hardware Error(s) Logged by WHEA (30 Days)",

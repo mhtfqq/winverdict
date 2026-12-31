@@ -393,12 +393,72 @@ pub struct StorageTelemetry {
 // Domain 6: Kernel, Driver & Timer Latency
 // ---------------------------------------------------------------------------
 
+/// Stop code of a Windows crash (blue screen).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BugCheck {
+    pub code: u32,
+    pub parameters: Vec<u64>,
+}
+
+impl BugCheck {
+    /// Official name of common stop codes.
+    pub fn name(&self) -> Option<&'static str> {
+        Some(match self.code {
+            0xA => "IRQL_NOT_LESS_OR_EQUAL",
+            0x1A => "MEMORY_MANAGEMENT",
+            0x1E => "KMODE_EXCEPTION_NOT_HANDLED",
+            0x24 => "NTFS_FILE_SYSTEM",
+            0x3B => "SYSTEM_SERVICE_EXCEPTION",
+            0x50 => "PAGE_FAULT_IN_NONPAGED_AREA",
+            0x7A => "KERNEL_DATA_INPAGE_ERROR",
+            0x7B => "INACCESSIBLE_BOOT_DEVICE",
+            0x7E => "SYSTEM_THREAD_EXCEPTION_NOT_HANDLED",
+            0x7F => "UNEXPECTED_KERNEL_MODE_TRAP",
+            0x9F => "DRIVER_POWER_STATE_FAILURE",
+            0xBE => "ATTEMPTED_WRITE_TO_READONLY_MEMORY",
+            0xC2 => "BAD_POOL_CALLER",
+            0xC4 => "DRIVER_VERIFIER_DETECTED_VIOLATION",
+            0xC5 => "DRIVER_CORRUPTED_EXPOOL",
+            0xD1 => "DRIVER_IRQL_NOT_LESS_OR_EQUAL",
+            0xEF => "CRITICAL_PROCESS_DIED",
+            0xF4 => "CRITICAL_OBJECT_TERMINATION",
+            0xF7 => "DRIVER_OVERRAN_STACK_BUFFER",
+            0xFC => "ATTEMPTED_EXECUTE_OF_NOEXECUTE_MEMORY",
+            0x101 => "CLOCK_WATCHDOG_TIMEOUT",
+            0x109 => "CRITICAL_STRUCTURE_CORRUPTION",
+            0x113 => "VIDEO_DXGKRNL_FATAL_ERROR",
+            0x116 => "VIDEO_TDR_FAILURE",
+            0x117 => "VIDEO_TDR_TIMEOUT_DETECTED",
+            0x119 => "VIDEO_SCHEDULER_INTERNAL_ERROR",
+            0x124 => "WHEA_UNCORRECTABLE_ERROR",
+            0x12B => "FAULTY_HARDWARE_CORRUPTED_PAGE",
+            0x133 => "DPC_WATCHDOG_VIOLATION",
+            0x139 => "KERNEL_SECURITY_CHECK_FAILURE",
+            0x13A => "KERNEL_MODE_HEAP_CORRUPTION",
+            0x144 => "BUGCODE_USB3_DRIVER",
+            0x154 => "UNEXPECTED_STORE_EXCEPTION",
+            0x1A0 => "TTM_WATCHDOG_TIMEOUT",
+            0xC000021A => "WINLOGON_FATAL_ERROR",
+            _ => return None,
+        })
+    }
+}
+
+impl std::fmt::Display for BugCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "0x{:X}", self.code)?;
+        self.name().map_or(Ok(()), |name| write!(f, " {name}"))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KernelCrashEvent {
     pub provider: String,
     pub event_id: u32,
     pub timestamp: Option<DateTime<Utc>>,
     pub summary: String,
+    #[serde(default)]
+    pub bug_check: Option<BugCheck>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -429,6 +489,9 @@ pub struct KernelTelemetry {
 pub struct GpuAdapterInfo {
     pub name: String,
     pub vendor_id: u32,
+    /// PCI device ID, 0 in reports of older versions.
+    #[serde(default)]
+    pub device_id: u32,
     pub dedicated_vram_bytes: u64,
     pub shared_system_memory_bytes: u64,
     pub local_usage_bytes: u64,

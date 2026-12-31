@@ -1,5 +1,6 @@
 use winverdict_core::{
-    DiagnosticRule, Domain, EvidenceItem, Finding, FindingKey, Severity, TelemetrySnapshot,
+    BugCheck, DiagnosticRule, Domain, EvidenceItem, Finding, FindingKey, Severity,
+    TelemetrySnapshot,
 };
 
 pub struct HighDpcInterruptLatencyRule;
@@ -126,6 +127,20 @@ impl DiagnosticRule for LowSystemTimerResolutionRule {
     }
 }
 
+/// The installed graphics card that a crash of the graphics kernel refers to.
+fn crashed_gpu<'a>(bug_check: &BugCheck, snapshot: &'a TelemetrySnapshot) -> Option<&'a str> {
+    // Microsoft does not document the parameters. The IDs of an installed card are no coincidence.
+    let [_, _, vendor, device] = bug_check.parameters[..] else {
+        return None;
+    };
+    let adapters = &snapshot.gpu.data.as_ref()?.adapters;
+    let gpu = adapters.iter().find(|gpu| {
+        gpu.device_id != 0
+            && (u64::from(gpu.vendor_id), u64::from(gpu.device_id)) == (vendor, device)
+    })?;
+    (bug_check.code == 0x113).then_some(gpu.name.as_str())
+}
+
 pub struct KernelInstabilityAndWheaRule;
 
 impl DiagnosticRule for KernelInstabilityAndWheaRule {
@@ -202,6 +217,37 @@ impl DiagnosticRule for KernelInstabilityAndWheaRule {
                 "BSOD bugcheck event(s) in last 30 days",
             ));
         }
+        // Event 41 repeats the code of event 1001, so it only counts if that one is missing.
+        let mut crashes: Vec<_> = k
+            .recent_kernel_events
+            .iter()
+            .filter(|event| event.event_id == 1001 || k.bugcheck_count_30d == 0)
+            .filter_map(|event| Some((event, event.bug_check.as_ref()?)))
+            .map(|(event, bug_check)| {
+                let gpu = crashed_gpu(bug_check, snapshot);
+                let label = match gpu {
+                    Some(gpu) => format!("{bug_check}, {gpu}"),
+                    None => bug_check.to_string(),
+                };
+                (event, bug_check, label)
+            })
+            .collect();
+        crashes.sort_by_key(|(event, ..)| std::cmp::Reverse(event.timestamp));
+        for (event, bug_check, label) in &crashes {
+            let parameters: Vec<_> = bug_check
+                .parameters
+                .iter()
+                .map(|p| format!("0x{p:X}"))
+                .collect();
+            evidence.push(EvidenceItem::event_log(
+                "System",
+                event.event_id,
+                &event.provider,
+                1,
+                event.timestamp,
+                format!("Stop code {label} (parameters: {})", parameters.join(", ")),
+            ));
+        }
         if k.unexpected_shutdown_count_30d > 0 {
             evidence.push(EvidenceItem::event_log(
                 "System",
@@ -235,7 +281,11 @@ impl DiagnosticRule for KernelInstabilityAndWheaRule {
 
         vec![
             Finding::new(
-                FindingKey::KernelCrashes,
+                if crashes.is_empty() {
+                    FindingKey::KernelCrashes
+                } else {
+                    FindingKey::KernelCrashIdentified
+                },
                 self.domain(),
                 if critical {
                     Severity::Critical
@@ -243,7 +293,11 @@ impl DiagnosticRule for KernelInstabilityAndWheaRule {
                     Severity::Warning
                 },
                 if critical { 26 } else { 14 },
-                vec![],
+                crashes
+                    .first()
+                    .map(|(.., label)| label.clone())
+                    .into_iter()
+                    .collect(),
                 evidence,
             )
             .with_deeplink("ms-settings:windowsupdate"),

@@ -1,14 +1,14 @@
 use chrono::Utc;
 use std::collections::BTreeSet;
 use winverdict_core::{
-    AppReliabilityCluster, AuditReport, BootDegradationEvent, BootTelemetry, CpuTelemetry,
-    DisplayModeInfo, Finding, FindingKey, GpuAdapterInfo, GpuTelemetry, KernelTelemetry, Locale,
-    MemoryDimmInfo, MemoryTelemetry, MetricKind, NetworkAdapterInfo, NetworkReliabilityTelemetry,
-    PhysicalDriveInfo, PowerTelemetry, PrivilegeLevel, ProbeOutcome, ProbeStatus,
-    ProcessResourceOutlier, ProcessSample, ProcessTelemetry, ReclaimableBucket,
-    SNAPSHOT_SCHEMA_VERSION, ScheduledTaskEntry, ServiceEntry, Severity, ShellExtensionEntry,
-    ShellExtensionKind, StartupItem, StartupSource, StorageTelemetry, SystemIdentity,
-    TelemetrySnapshot, VerdictBand, VolumeInfo,
+    AppReliabilityCluster, AuditReport, BootDegradationEvent, BootTelemetry, BugCheck,
+    CpuTelemetry, DisplayModeInfo, Finding, FindingKey, GpuAdapterInfo, GpuTelemetry,
+    KernelCrashEvent, KernelTelemetry, Locale, MemoryDimmInfo, MemoryTelemetry, MetricKind,
+    NetworkAdapterInfo, NetworkReliabilityTelemetry, PhysicalDriveInfo, PowerTelemetry,
+    PrivilegeLevel, ProbeOutcome, ProbeStatus, ProcessResourceOutlier, ProcessSample,
+    ProcessTelemetry, ReclaimableBucket, SNAPSHOT_SCHEMA_VERSION, ScheduledTaskEntry, ServiceEntry,
+    Severity, ShellExtensionEntry, ShellExtensionKind, StartupItem, StartupSource,
+    StorageTelemetry, SystemIdentity, TelemetrySnapshot, VerdictBand, VolumeInfo,
 };
 use winverdict_engine::{
     ExportOptions, HistoryEntry, HistoryStore, compare_reports, evaluate_snapshot, export_html,
@@ -199,6 +199,7 @@ fn healthy_snapshot() -> TelemetrySnapshot {
                 adapters: vec![GpuAdapterInfo {
                     name: "NVIDIA GeForce RTX 4080".to_string(),
                     vendor_id: 0x10DE,
+                    device_id: 0x2704,
                     dedicated_vram_bytes: 16 * 1024 * 1024 * 1024,
                     shared_system_memory_bytes: 16 * 1024 * 1024 * 1024,
                     local_usage_bytes: 1_200 * 1024 * 1024,
@@ -908,4 +909,56 @@ fn history_contains_no_personal_data() {
     let json = serde_json::to_string(&history_entry(1)).unwrap();
     assert!(!json.contains("alex_dev") && !json.contains("DEV-WORKSTATION"));
     assert!(json.len() < 2_000);
+}
+
+#[test]
+fn crash_finding_names_the_stop_code_and_the_graphics_card() {
+    let mut snapshot = healthy_snapshot();
+    let captured_at = snapshot.captured_at;
+    let kernel = snapshot.kernel.data.as_mut().unwrap();
+    let crash = |event_id, device| KernelCrashEvent {
+        provider: "test".to_string(),
+        event_id,
+        timestamp: Some(captured_at),
+        summary: String::new(),
+        bug_check: Some(BugCheck {
+            code: 0x113,
+            parameters: vec![0x19, 2, 0x10DE, device],
+        }),
+    };
+    kernel.bugcheck_count_30d = 1;
+    kernel.unexpected_shutdown_count_30d = 1;
+    kernel.recent_kernel_events = vec![crash(1001, 0x2704), crash(41, 0x2704)];
+    let find = |snapshot: &TelemetrySnapshot| {
+        let report = evaluate_snapshot(snapshot.clone(), "test");
+        let mut found = report
+            .findings
+            .into_iter()
+            .filter(|f| f.rule_id == "KERN-003");
+        (found.next().unwrap(), found.count())
+    };
+    let (finding, others) = find(&snapshot);
+    assert_eq!(others, 0);
+    let title = Locale::En.finding_title(&finding);
+    assert!(
+        title.contains("0x113 VIDEO_DXGKRNL_FATAL_ERROR, NVIDIA GeForce RTX 4080"),
+        "{title}"
+    );
+    let codes = |f: &Finding| {
+        serde_json::to_string(f)
+            .unwrap()
+            .matches("Stop code")
+            .count()
+    };
+    assert_eq!(codes(&finding), 1);
+
+    // Another card, and only event 41.
+    let kernel = snapshot.kernel.data.as_mut().unwrap();
+    kernel.bugcheck_count_30d = 0;
+    kernel.recent_kernel_events = vec![crash(41, 0x1C8D)];
+    let title = Locale::En.finding_title(&find(&snapshot).0);
+    assert!(
+        title.contains("0x113") && !title.contains("NVIDIA"),
+        "{title}"
+    );
 }

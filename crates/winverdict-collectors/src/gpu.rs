@@ -135,6 +135,7 @@ fn collect_dxgi_adapters() -> Vec<GpuAdapterInfo> {
         let info = GpuAdapterInfo {
             name: from_wide_slice(&desc.Description),
             vendor_id: desc.VendorId,
+            device_id: desc.DeviceId,
             dedicated_vram_bytes: desc.DedicatedVideoMemory as u64,
             shared_system_memory_bytes: desc.SharedSystemMemory as u64,
             local_usage_bytes: current.dedicated,

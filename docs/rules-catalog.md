@@ -27,7 +27,7 @@ Every rule in `winverdict-engine` is pure, deterministic, and stateless—operat
 | `STOR-005` | Storage | Advisory | `>= 5 GB` of safe-to-clean temporary, crash dump, shader cache, or Recycle Bin files | 6 |
 | `KERN-001` | Kernel | Warning / Critical | Combined `% DPC Time + % Interrupt Time > 5%` (Warning) or `> 12%` (Critical) | 14 / 28 |
 | `KERN-002` | Kernel | Advisory / Info | Global system timer resolution pinned at `<= 1.05 ms` via `NtQueryTimerResolution`; informational on PCs without a battery | 5 / 0 |
-| `KERN-003` | Kernel | Advisory / Warning / Critical | Uncorrected WHEA errors, BugCheck `1001`, Kernel-Power `41`, or Minidumps in last 30 days (14 / 26); only corrected WHEA errors (4, or 10 from ten errors) | 4–26 |
+| `KERN-003` | Kernel | Advisory / Warning / Critical | Uncorrected WHEA errors, BugCheck `1001`, Kernel-Power `41`, or Minidumps in last 30 days (14 / 26); only corrected WHEA errors (4, or 10 from ten errors). Names the latest stop code, and for `0x113` the graphics card if parameters 3 and 4 are the PCI IDs of an installed one | 4–26 |
 | `GPU-001` | GPU | Warning / Critical | Dedicated VRAM `>= 90%` of budget, or `>= 80%` with `>= 1 GB` shared RAM in use; only adapters with `>= 1 GB` dedicated VRAM | 14 / 24 |
 | `GPU-002` | GPU | Warning / Info | Display refresh rate `>= 15 Hz` below maximum supported Hz at current resolution; informational while on battery, where Windows lowers it on purpose | 10 / 0 |
 | `GPU-003` | GPU | Warning / Critical | GPU driver TDR resets (Display Event `4101`) logged in last 30 days | 14 / 25 |

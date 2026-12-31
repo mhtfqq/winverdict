@@ -1,6 +1,6 @@
 # WinVerdict User Guide
 
-This guide covers WinVerdict 1.4.0. The screenshots show example data.
+This guide covers WinVerdict 1.4.1. The screenshots show example data.
 
 - [Install and start](#install-and-start)
 - [Your first scan](#your-first-scan)

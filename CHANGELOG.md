@@ -2,6 +2,12 @@
 
 All notable changes to **WinVerdict** are documented in this file.
 
+## [1.4.1] - 2026-12-31
+
+### Changed
+- **Crashes are identified:** `KERN-003` shows the stop code of the latest blue screen, such as `0x113 VIDEO_DXGKRNL_FATAL_ERROR`, instead of only reporting that there was one. If a crash of the graphics kernel refers to an installed graphics card, its name is shown as well. All stop codes with their parameters are listed as evidence, and in System Forensics.
+- System Forensics states whether Windows recorded a crash code for an unexpected shutdown.
+
 ## [1.4.0] - 2026-12-31
 
 ### Changed

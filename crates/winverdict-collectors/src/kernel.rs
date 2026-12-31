@@ -1,5 +1,6 @@
 use crate::win32::{
-    PdhQuery, extract_xml_attr, extract_xml_event_id, extract_xml_tag_text,
+    PdhQuery, extract_xml_attr, extract_xml_data_by_name, extract_xml_data_u64,
+    extract_xml_event_id, extract_xml_positional_data, extract_xml_tag_text,
     extract_xml_time_created, query_event_log_xmls, to_wide, windows_dir,
 };
 use std::path::Path;
@@ -8,7 +9,7 @@ use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::ProcessStatus::EnumDeviceDrivers;
 use windows::core::{PCWSTR, s};
 use winverdict_core::{
-    CollectionContext, KernelCrashEvent, KernelTelemetry, PrivilegeLevel, ProbeOutcome,
+    BugCheck, CollectionContext, KernelCrashEvent, KernelTelemetry, PrivilegeLevel, ProbeOutcome,
 };
 
 const THIRTY_DAYS_MS: u64 = 30 * 24 * 3600 * 1000;
@@ -75,11 +76,16 @@ pub fn collect(ctx: &CollectionContext) -> ProbeOutcome<KernelTelemetry> {
         if let Ok(xmls) = query_event_log_xmls("System", &q_kp41, 20) {
             telemetry.unexpected_shutdown_count_30d = xmls.len() as u32;
             for xml in xmls.iter().take(4) {
-                events.push(parse_kernel_event(
+                let mut event = parse_kernel_event(
                     xml,
                     "Kernel-Power",
-                    "Unexpected shutdown or reboot (Event 41)",
-                ));
+                    "Unexpected shutdown or reboot (Event 41), no crash code recorded",
+                );
+                event.bug_check = power_loss_bug_check(xml);
+                if let Some(bug_check) = &event.bug_check {
+                    event.summary = format!("Unexpected reboot after bug check {bug_check}");
+                }
+                events.push(event);
             }
         }
 
@@ -90,11 +96,18 @@ pub fn collect(ctx: &CollectionContext) -> ProbeOutcome<KernelTelemetry> {
         if let Ok(xmls) = query_event_log_xmls("System", &q_bsod, 20) {
             telemetry.bugcheck_count_30d = xmls.len() as u32;
             for xml in xmls.iter().take(4) {
-                events.push(parse_kernel_event(
+                let mut event = parse_kernel_event(
                     xml,
                     "BugCheck",
                     "System bugcheck / BSOD recorded (Event 1001)",
-                ));
+                );
+                event.bug_check = extract_xml_positional_data(xml)
+                    .iter()
+                    .find_map(|text| parse_bug_check(text));
+                if let Some(bug_check) = &event.bug_check {
+                    event.summary = format!("Windows crashed with bug check {bug_check}");
+                }
+                events.push(event);
             }
         }
 
@@ -199,7 +212,36 @@ fn parse_kernel_event(
         event_id,
         timestamp,
         summary: fallback_summary.to_string(),
+        bug_check: None,
     }
+}
+
+/// Parses `0x00000113 (0x19, 0x2, 0x10de, 0x1c8d)`, the first value of event 1001.
+fn parse_bug_check(text: &str) -> Option<BugCheck> {
+    let hex = |text: &str| u64::from_str_radix(text.trim().strip_prefix("0x")?, 16).ok();
+    let (code, parameters) = text.split_once('(')?;
+    Some(BugCheck {
+        code: u32::try_from(hex(code)?).ok()?,
+        parameters: parameters
+            .trim_end()
+            .strip_suffix(')')?
+            .split(',')
+            .map(hex)
+            .collect::<Option<_>>()?,
+    })
+}
+
+/// Event 41 stores the code as a decimal number, or 0 if Windows did not crash.
+fn power_loss_bug_check(xml: &str) -> Option<BugCheck> {
+    let code = u32::try_from(extract_xml_data_u64(xml, "BugcheckCode")?).ok()?;
+    let parameters = (1..=4).map_while(|n| {
+        let text = extract_xml_data_by_name(xml, &format!("BugcheckParameter{n}"))?;
+        u64::from_str_radix(text.strip_prefix("0x")?, 16).ok()
+    });
+    (code != 0).then(|| BugCheck {
+        code,
+        parameters: parameters.collect(),
+    })
 }
 
 fn event_level(xml: &str) -> u32 {
@@ -240,4 +282,31 @@ fn count_recent_dumps(dir: &Path, depth: u32) -> u32 {
         }
     }
     count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crash_codes_are_read_from_both_events() {
+        let text = "0x00000113 (0x0000000000000019, 0x0000000000000002, 0x00000000000010de, 0x0000000000001c8d)";
+        let bug_check = parse_bug_check(text).unwrap();
+        assert_eq!(bug_check.parameters, [0x19, 2, 0x10de, 0x1c8d]);
+        assert_eq!(bug_check.to_string(), "0x113 VIDEO_DXGKRNL_FATAL_ERROR");
+
+        let xml = "<EventData><Data Name='BugcheckCode'>275</Data><Data Name='BugcheckParameter1'>0x19</Data><Data Name='BugcheckParameter2'>0x2</Data><Data Name='BugcheckParameter3'>0x10de</Data><Data Name='BugcheckParameter4'>0x1c8d</Data></EventData>";
+        assert_eq!(power_loss_bug_check(xml), Some(bug_check));
+        assert_eq!(power_loss_bug_check(&xml.replace("275", "0")), None);
+        for damaged in [
+            "",
+            "0x113",
+            "0x113 (",
+            "0x113 (0x1, z)",
+            "0xfffffffff (0x1)",
+            r"C:\a (1).dmp",
+        ] {
+            assert_eq!(parse_bug_check(damaged), None);
+        }
+    }
 }
