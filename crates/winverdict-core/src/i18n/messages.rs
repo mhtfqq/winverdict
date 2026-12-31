@@ -475,6 +475,10 @@ message_catalog! {
     StCreated: "Created", "Dibuat", "สร้างเมื่อ";
     StFolder: "Folder", "Folder", "โฟลเดอร์";
     StFiles: "Files", "File", "ไฟล์";
+    StRefresh: "Refresh", "Segarkan", "รีเฟรช";
+    StRefreshHint: "Removes files that were deleted or changed elsewhere. This also happens automatically every few seconds. Analyze again to find new files.", "Menghilangkan file yang sudah dihapus atau diubah di luar aplikasi. Ini juga berjalan otomatis setiap beberapa detik. Untuk menemukan file baru, jalankan analisis lagi.", "นำไฟล์ที่ถูกลบหรือแก้ไขจากที่อื่นออกจากรายการ ระบบทำให้อัตโนมัติทุกไม่กี่วินาทีด้วย หากต้องการหาไฟล์ใหม่ โปรดวิเคราะห์อีกครั้ง";
+    StRefreshed: "List refreshed, {0} item(s) removed.", "Daftar disegarkan, {0} item dihilangkan dari daftar.", "รีเฟรชรายการแล้ว นำออก {0} รายการ";
+    StRefreshNoRoot: "`{0}` is not available, so the list was not refreshed.", "`{0}` tidak tersedia, jadi daftar tidak disegarkan.", "ไม่พบ `{0}` จึงไม่ได้รีเฟรชรายการ";
     StShare: "Share", "Porsi", "สัดส่วน";
     StShow: "Show", "Buka", "เปิด";
     StShowMore: "Show more ({0} hidden)", "Tampilkan lagi ({0} tersembunyi)", "แสดงเพิ่ม (ซ่อนอยู่ {0})";

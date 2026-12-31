@@ -497,6 +497,40 @@ impl WinVerdictApp {
         }
     }
 
+    // --- Storage Analyzer --------------------------------------------------------------------
+
+    /// Accepts finished work, and keeps the lists current while they are visible.
+    fn poll_storage(&mut self, ctx: &egui::Context) {
+        self.storage.poll();
+        self.poll_storage_refresh();
+        let minimized = ctx.input(|i| i.viewport().minimized) == Some(true);
+        if self.active_tab == AppTab::Storage && !self.window_hidden && !minimized {
+            self.storage.auto_refresh(ctx);
+        }
+    }
+
+    pub fn poll_storage_refresh(&mut self) {
+        let Some(refreshed) = self.storage.poll_refresh() else {
+            return;
+        };
+        let is_deletion =
+            |p: &DryRunPreview| matches!(p.action, SafeActionKind::RecycleFiles { .. });
+        if refreshed.removed.is_some_and(|n| n > 0) && !self.is_fixing() {
+            // It may list files that are gone.
+            self.pending_preview.take_if(|p| is_deletion(p));
+        }
+        if refreshed.manual {
+            let locale = self.locale();
+            match (refreshed.removed, self.storage.report()) {
+                (Some(count), _) => self.set_toast(locale.f(Msg::StRefreshed, &[&count]), false),
+                (None, Some(report)) => {
+                    self.set_toast(locale.f(Msg::StRefreshNoRoot, &[&report.root]), true);
+                }
+                (None, None) => {}
+            }
+        }
+    }
+
     // --- Live Monitor ------------------------------------------------------------------------
 
     /// Samples only while the Live Monitor is actually visible.
@@ -743,7 +777,7 @@ impl eframe::App for WinVerdictApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_scan();
         self.poll_fix();
-        self.storage.poll();
+        self.poll_storage(ctx);
         self.poll_tray(ctx);
         self.sync_live_monitor(ctx);
     }

@@ -65,6 +65,22 @@ pub struct FolderNode {
 }
 
 impl FolderNode {
+    /// Removes a folder below this one and returns its size and file count.
+    fn remove(&mut self, names: &[String]) -> Option<(u64, u64)> {
+        let (name, rest) = names.split_first()?;
+        let index = self.children.iter().position(|c| c.name == *name)?;
+        let (bytes, files) = if rest.is_empty() {
+            let folder = self.children.remove(index);
+            (folder.bytes, folder.files)
+        } else {
+            self.children[index].remove(rest)?
+        };
+        self.bytes = self.bytes.saturating_sub(bytes);
+        self.files = self.files.saturating_sub(files);
+        self.children.sort_by_key(|c| std::cmp::Reverse(c.bytes));
+        Some((bytes, files))
+    }
+
     fn subtract(&mut self, folders: &mut dyn Iterator<Item = String>, bytes: u64) {
         self.bytes = self.bytes.saturating_sub(bytes);
         self.files = self.files.saturating_sub(1);
@@ -93,15 +109,20 @@ pub struct SpaceReport {
 }
 
 impl SpaceReport {
-    /// Removes files that were deleted after the scan.
-    pub fn forget(&mut self, deleted: &[FileStamp]) {
-        let paths: HashSet<&str> = deleted.iter().map(|f| f.path.as_str()).collect();
+    /// Removes files from the lists but not from the folder sizes, because they still exist.
+    pub fn unlist(&mut self, files: &[FileStamp]) {
+        let paths: HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
         let kept = |entry: &FileEntry| !paths.contains(entry.stamp.path.as_str());
         self.largest.retain(kept);
         for group in &mut self.duplicates {
             group.files.retain(kept);
         }
         self.duplicates.retain(|group| group.files.len() > 1);
+    }
+
+    /// Removes files that were deleted after the scan.
+    pub fn forget(&mut self, deleted: &[FileStamp]) {
+        self.unlist(deleted);
         for file in deleted {
             let Ok(relative) = Path::new(&file.path).strip_prefix(&self.root) else {
                 continue;
@@ -113,6 +134,11 @@ impl SpaceReport {
                 .map(|c| c.as_os_str().to_string_lossy().into_owned());
             self.tree.subtract(&mut folders, file.bytes);
         }
+    }
+
+    /// Removes a folder that was deleted after the scan. `names` leads to it from the root.
+    pub fn forget_folder(&mut self, names: &[String]) {
+        self.tree.remove(names);
     }
 }
 

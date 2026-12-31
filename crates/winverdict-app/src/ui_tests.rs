@@ -292,6 +292,21 @@ fn a_duplicate_is_found_selected_and_moved_to_the_recycle_bin() {
     let report = harness.state().storage.report().unwrap();
     assert!(report.duplicates.is_empty() && report.largest.len() == 1);
 
+    // A file deleted outside the app disappears after a refresh.
+    let left = PathBuf::from(&report.largest[0].stamp.path);
+    let content = std::fs::read(&left).unwrap();
+    std::fs::remove_file(&left).unwrap();
+    click(&mut harness, Msg::StRefresh);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while harness.state().storage.is_refreshing() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        harness.state_mut().poll_storage_refresh();
+    }
+    harness.run_steps(3);
+    assert!(harness.state().storage.report().unwrap().largest.is_empty());
+    screenshot(&mut harness, "id-storage-refreshed");
+    std::fs::write(&left, content).unwrap();
+
     // Leaves nothing in the Recycle Bin.
     click(&mut harness, Msg::NavRemediate);
     click(&mut harness, Msg::ReRollback);

@@ -2,6 +2,11 @@
 
 All notable changes to **WinVerdict** are documented in this file.
 
+## [1.2.1] - 2026-12-31
+
+### Added
+- The Storage Analyzer refreshes its lists every few seconds while the tab is visible, and with the new **Refresh** button. Files deleted or changed outside WinVerdict disappear. A selected file whose other copies are gone is deselected. New files still need another analysis.
+
 ## [1.2.0] - 2026-12-31
 
 ### Added

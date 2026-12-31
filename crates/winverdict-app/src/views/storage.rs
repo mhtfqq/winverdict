@@ -50,6 +50,16 @@ pub fn show(app: &mut WinVerdictApp, ui: &mut Ui) {
                 app.storage.shown = PAGE;
             }
         }
+        ui.separator();
+        let idle = app.storage.progress().is_none() && !app.storage.is_refreshing();
+        let refresh = egui::Button::new(locale.t(Msg::StRefresh));
+        if ui
+            .add_enabled(idle, refresh)
+            .on_hover_text(locale.t(Msg::StRefreshHint))
+            .clicked()
+        {
+            app.storage.start_refresh(true, ui.ctx());
+        }
     });
     ui.add_space(6.0);
     match app.storage.tab {
