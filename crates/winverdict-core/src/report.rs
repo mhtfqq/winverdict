@@ -54,8 +54,23 @@ pub struct AuditReport {
     pub snapshot: TelemetrySnapshot,
 }
 
+/// Measurements tracked by the before/after comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MetricKind {
+    BootDuration,
+    EnabledStartupItems,
+    CommitCharge,
+    HardPageFaults,
+    ReclaimableStorage,
+    KernelLatency,
+    TimerResolution,
+    BatteryHealth,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MetricDelta {
+    pub kind: MetricKind,
     pub label: String,
     pub unit: String,
     pub before: f64,
@@ -93,22 +108,14 @@ impl MetricDelta {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct FindingDelta {
-    pub rule_id: String,
-    pub domain: Domain,
-    pub severity: Severity,
-    pub title: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SnapshotDiff {
     pub baseline_captured_at: DateTime<Utc>,
     pub target_captured_at: DateTime<Utc>,
     pub overall_score_before: u8,
     pub overall_score_after: u8,
     pub domain_score_deltas: Vec<(Domain, Option<u8>, Option<u8>)>,
-    pub resolved_findings: Vec<FindingDelta>,
-    pub new_findings: Vec<FindingDelta>,
-    pub persisting_findings: Vec<FindingDelta>,
+    pub resolved_findings: Vec<Finding>,
+    pub new_findings: Vec<Finding>,
+    pub persisting_findings: Vec<Finding>,
     pub metric_deltas: Vec<MetricDelta>,
 }

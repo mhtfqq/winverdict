@@ -30,15 +30,6 @@ impl Domain {
         Domain::NetworkReliability,
     ];
 
-    /// The 5 core domains active in v0.1.
-    pub const V01_CORE: [Domain; 5] = [
-        Domain::Boot,
-        Domain::Cpu,
-        Domain::Memory,
-        Domain::Process,
-        Domain::Storage,
-    ];
-
     pub const fn display_name(self) -> &'static str {
         match self {
             Domain::Boot => "Boot, Startup & Persistence",
@@ -81,13 +72,6 @@ impl Domain {
             Domain::Power => 5.0,
             Domain::NetworkReliability => 5.0,
         }
-    }
-
-    pub const fn is_v01_core(self) -> bool {
-        matches!(
-            self,
-            Domain::Boot | Domain::Cpu | Domain::Memory | Domain::Process | Domain::Storage
-        )
     }
 }
 
@@ -156,7 +140,7 @@ impl ProbeStatus {
             ProbeStatus::Ok => "Complete",
             ProbeStatus::Partial => "Partial",
             ProbeStatus::RequiresElevation => "Needs Admin",
-            ProbeStatus::Unsupported => "Planned / N/A",
+            ProbeStatus::Unsupported => "Not available",
             ProbeStatus::Failed => "Failed",
         }
     }

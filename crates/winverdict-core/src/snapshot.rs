@@ -107,6 +107,9 @@ pub struct TelemetrySnapshot {
     pub schema_version: u32,
     pub captured_at: DateTime<Utc>,
     pub elevated: bool,
+    /// Whether slow optional cache walks were skipped; unknown for snapshots from before v1.1.
+    #[serde(default)]
+    pub quick_mode: Option<bool>,
     pub system: SystemIdentity,
     pub boot: ProbeOutcome<BootTelemetry>,
     pub cpu: ProbeOutcome<CpuTelemetry>,
@@ -184,6 +187,30 @@ pub struct ScheduledTaskEntry {
     pub enabled: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellExtensionKind {
+    ContextMenu,
+    IconOverlay,
+}
+
+/// One COM shell extension registered with Windows Explorer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShellExtensionEntry {
+    pub kind: ShellExtensionKind,
+    pub name: String,
+    pub clsid: String,
+    /// Registry classes the handler is attached to, e.g. `*`, `Directory`, `Drive`.
+    pub scopes: Vec<String>,
+    /// Resolved in-process server path, if the CLSID is registered.
+    pub dll_path: Option<String>,
+    /// `CompanyName` from the DLL's version resource.
+    pub vendor: Option<String>,
+    pub third_party: bool,
+    /// The CLSID points to a DLL that does not exist on disk.
+    pub dll_missing: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BootTelemetry {
     pub last_boot_total_ms: Option<u64>,
@@ -194,6 +221,8 @@ pub struct BootTelemetry {
     pub startup_items: Vec<StartupItem>,
     pub third_party_auto_services: Vec<ServiceEntry>,
     pub scheduled_tasks: Vec<ScheduledTaskEntry>,
+    #[serde(default)]
+    pub shell_extensions: Vec<ShellExtensionEntry>,
 }
 
 // ---------------------------------------------------------------------------
@@ -211,6 +240,10 @@ pub struct CpuTelemetry {
     pub current_mhz: Option<u32>,
     pub max_mhz: Option<u32>,
     pub mhz_limit: Option<u32>,
+    /// Lowest `MhzLimit / MaxMhz` ratio of any single core, in percent. Comparing per core avoids
+    /// mistaking the lower rated clock of an efficiency core for throttling.
+    #[serde(default)]
+    pub worst_core_limit_pct: Option<f64>,
     pub utilization_pct: Option<f64>,
     pub pct_max_frequency: Option<f64>,
     pub processor_queue_length: Option<f64>,
@@ -329,6 +362,9 @@ pub struct PhysicalDriveInfo {
     pub incurs_seek_penalty: Option<bool>,
     pub trim_supported: Option<bool>,
     pub temperature_celsius: Option<i32>,
+    /// The temperature query was refused for lack of administrator rights.
+    #[serde(default)]
+    pub temperature_needs_admin: bool,
     pub avg_read_latency_ms: Option<f64>,
     pub avg_write_latency_ms: Option<f64>,
     pub avg_queue_length: Option<f64>,
@@ -374,7 +410,10 @@ pub struct KernelTelemetry {
     pub timer_max_res_ms: Option<f64>,
     pub timer_current_res_ms: Option<f64>,
     pub loaded_driver_count: usize,
+    /// Uncorrected (fatal) hardware errors.
     pub whea_error_count_30d: u32,
+    #[serde(default)]
+    pub whea_corrected_count_30d: u32,
     pub unexpected_shutdown_count_30d: u32,
     pub bugcheck_count_30d: u32,
     pub minidump_count_30d: u32,
@@ -457,6 +496,11 @@ pub struct NetworkAdapterInfo {
     pub in_discards: u64,
     pub out_errors: u64,
     pub out_discards: u64,
+    /// Total packets since the counters were reset, used to judge the error ratio.
+    #[serde(default)]
+    pub in_packets: Option<u64>,
+    #[serde(default)]
+    pub out_packets: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
