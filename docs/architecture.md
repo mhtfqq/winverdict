@@ -17,6 +17,7 @@ WinVerdict is structured as five focused crates to maintain a strict boundary be
    - PDH performance queries always use `PdhAddEnglishCounterW` to remain unaffected by localized Windows display languages.
    - The optional tray icon lives in `win32::tray` on its own thread with a hidden window that sleeps in `GetMessageW`.
    - Every collector honors an `Arc<AtomicBool>` cancellation handle and produces a `ProbeOutcome<T>` (`Ok`, `Partial`, `RequiresElevation`, `Unsupported`, `Failed`).
+   - `space.rs` is the scanner of the Storage Analyzer. It lists folders with four threads, rules out most duplicate candidates with three 64 KB samples per file, and hashes the remaining files completely with SHA-256. It is not part of an audit.
 
 3. **`winverdict-engine`**
    - Evaluates 35 stateless `DiagnosticRule` implementations across all 9 domains against a captured `TelemetrySnapshot`.
@@ -28,7 +29,8 @@ WinVerdict is structured as five focused crates to maintain a strict boundary be
 4. **`winverdict-remediate`**
    - Strictly isolated opt-in crate for `Safe`-tier actions only.
    - Enforces a hard path allowlist (rejecting arbitrary paths and `..` traversal) for cache cleanup, uses Windows 11's native reversible `HKCU\...\StartupApproved\Run` binary flag for user startup toggling, preserves unrelated lines in `%USERPROFILE%\.wslconfig`, and records every action in `%LOCALAPPDATA%\WinVerdict\undo_journal.json` for 1-click lossless rollback.
-   - The previous state is journaled before a change is made, so a crash can never leave an unrecorded change.
+   - The previous state is journaled before a change is made, so a crash can never leave an unrecorded change. Files moved to the Recycle Bin are the exception: Windows reports their new location only afterwards. If the app ends in between, Explorer can still restore them.
+   - `recycle.rs` moves files the user selected to the Recycle Bin through `IFileOperation`. A progress sink aborts every operation that would delete permanently.
 
 5. **`winverdict-app`**
    - Built with `eframe`, `egui`, and `egui_plot` with a pure-Rust procedural app icon and embedded `asInvoker` PerMonitorV2 DPI manifest.
@@ -59,5 +61,6 @@ All of them are in `%LOCALAPPDATA%\WinVerdict\` and are written atomically.
 - **SMBIOS Type 17 Binary Parser Tests (`crates/winverdict-collectors/tests/smbios_tests.rs`):** Validates raw DMTF SMBIOS table decoding and guarantees malformed/truncated tables never panic.
 - **Localization Tests (`winverdict-core/src/i18n`, `winverdict-app/src/fonts.rs`):** Every message and finding has a non-empty text with matching placeholders in all three languages, and every character has a glyph in the configured fonts.
 - **Remediation Tests (`crates/winverdict-remediate/tests/remediate_tests.rs`):** Dry runs change nothing, rollbacks restore the exact previous bytes, and stale or tampered inputs are refused.
+- **Recycle Bin Tests (`crates/winverdict-remediate/tests/recycle_tests.rs`, `ui_tests.rs`):** Move small files created by the tests to the real Recycle Bin and restore them, and check that protected, changed, locked and last-copy files stay where they are.
 - **App Tests (`crates/winverdict-app/src`):** Settings persistence, the link from findings to safe fixes, alert hysteresis and layout helpers.
 - **View Tests (`crates/winverdict-app/src/ui_tests.rs`):** Run every view without a window in all three languages, both themes and the smallest window size. A character without a glyph fails the test. Set `WINVERDICT_SCREENSHOTS` to a folder to also save each view as a PNG file.

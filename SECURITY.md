@@ -4,19 +4,20 @@
 
 ## Core Security Guarantees
 
-1. **Read-Only Audits by Default & Strictly Opt-In Safe Remediator:** Auditing never modifies system state. Optional `Safe`-tier actions in `winverdict-remediate` (vetted cache cleanup, `HKCU` `StartupApproved` toggle, `.wslconfig` memory cap, System Restore Point) always require a **Dry-Run Preview** confirmation, record to a persistent **Undo Journal**, and never touch system-wide `HKLM` tweaks, Windows Services, or kernel drivers.
+1. **Read-Only Audits by Default & Strictly Opt-In Safe Remediator:** Auditing never modifies system state. Optional `Safe`-tier actions in `winverdict-remediate` (vetted cache cleanup, moving selected files to the Recycle Bin, `HKCU` `StartupApproved` toggle, `.wslconfig` memory cap, System Restore Point) always require a **Dry-Run Preview** confirmation, record to a persistent **Undo Journal**, and never touch system-wide `HKLM` tweaks, Windows Services, or kernel drivers.
 2. **100% Offline Execution:** No HTTP client or networking library is included in the dependency tree. WinVerdict sends zero telemetry and opens zero outbound connections.
 3. **Standard User by Default:** WinVerdict ships with an `asInvoker` manifest and runs without UAC elevation. Administrator elevation is strictly opt-in when the user clicks **"Relaunch as Admin"** for deeper hardware IOCTLs and protected process metrics.
 4. **No Shell / PowerShell Subprocesses:** WinVerdict never invokes `powershell.exe`, `cmd.exe`, or `wmic.exe`.
-5. **Privacy Redaction on Export:** JSON, Markdown and HTML exports can remove the user name, computer name, profile folder names (including 8.3 short names) and account SIDs, in any letter case. The **Copy Summary** button always redacts them. Collected text that may contain other private data, such as window titles or documents, is never read. Review a report before publishing it: names of installed programs remain visible.
+5. **Privacy Redaction on Export:** JSON, Markdown and HTML exports can remove the user name, computer name, profile folder names (including 8.3 short names) and account SIDs, in any letter case. The **Copy Summary** button always redacts them. Collected text that may contain other private data, such as window titles or documents, is never read during an audit. The Storage Analyzer reads the content of files that may be duplicates only to compare them; its results are not stored or exported. Review a report before publishing it: names of installed programs remain visible.
 6. **Whitelisted Settings Deep-Links:** The "Open Windows Settings" button accepts only exact matches from a fixed list of `ms-settings:` and `windowsdefender:` pages, so a report file from someone else cannot pass its own parameters to a protocol handler.
 7. **Cleanup Limits:** Cleanup accepts only exact matches from a fixed list of cache folders. It never follows junctions or symbolic links, holds a lock on each folder so it cannot be swapped during the run, skips files in use, and keeps files younger than 24 hours in shared temporary folders.
-8. **Local Files Are Untrusted Input:** Loaded reports, settings, history and the Undo Journal are size-limited. A rollback only writes to the startup entry or `.wslconfig` of the current user, whatever path the journal contains.
-9. **`unsafe` Isolation:** `unsafe` code exists only in `winverdict-collectors` and `winverdict-remediate`. The app crate forbids it at compile time.
+8. **Storage Analyzer Limits:** Files outside the cache folders can only be deleted if the user selected each one, and only by moving them to the Recycle Bin. Files stay where they are if the drive is not a fixed drive, or if its Recycle Bin is turned off or too full. Windows, Program Files, ProgramData, AppData, `.git` folders and system files are protected, also behind links. A file that changed since the analysis is skipped, and so is a duplicate without an unchanged remaining copy. "Unchanged" means the same size and modification time.
+9. **Local Files Are Untrusted Input:** Loaded reports, settings, history and the Undo Journal are size-limited. A rollback only writes to the startup entry or `.wslconfig` of the current user, or moves an item from the Recycle Bin to an unprotected location on the same drive without overwriting anything, whatever path the journal contains.
+10. **`unsafe` Isolation:** `unsafe` code exists only in `winverdict-collectors` and `winverdict-remediate`. The app crate forbids it at compile time.
 
 ## Local Data
 
-WinVerdict writes only to `%LOCALAPPDATA%\WinVerdict\`: `settings.json`, `undo_journal.json` and `history\` (scan summaries without names or file paths). History can be turned off in Settings and deleted on the History & Trends tab.
+WinVerdict writes only to `%LOCALAPPDATA%\WinVerdict\`: `settings.json`, `undo_journal.json` and `history\` (scan summaries without names or file paths). The Undo Journal contains the paths of files moved to the Recycle Bin. History can be turned off in Settings and deleted on the History & Trends tab.
 
 ## Win32 API Inventory
 
@@ -33,8 +34,9 @@ WinVerdict writes only to `%LOCALAPPDATA%\WinVerdict\`: `settings.json`, `undo_j
 | GPU & Display Pipeline | DXGI (`CreateDXGIFactory1`, `IDXGIAdapter3::QueryVideoMemoryInfo`), GDI (`EnumDisplayDevicesW`, `EnumDisplaySettingsW`), Registry `HwSchMode`, System Event Log (`Display` 4101) | Read-only |
 | Power & Battery | `PowerGetActiveScheme`, `PowerReadFriendlyName`, `GetSystemPowerStatus`, `SetupDiGetClassDevsW` + `IOCTL_BATTERY_QUERY_TAG`/`INFORMATION`/`STATUS`, System Event Log (`Kernel-Power` 506/507, `Power-Troubleshooter`) | Read-only |
 | Network & Reliability | `GetIfTable2`, `FreeMibTable`, `GetExtendedTcpTable`, PDH `\Network Interface(*)\Bytes Total/sec`, Application & System Event Logs (`1000`, `1002`, `7/51/55/153`), `%USERPROFILE%\.wslconfig` | Read-only |
+| Storage Analyzer | Directory listing, `GetFileInformationByHandle`, `BCryptHashData` (SHA-256), `GetDriveTypeW`, `SHOpenFolderAndSelectItems` (opens Explorer) | Read-only |
 | Tray Icon (optional) | `Shell_NotifyIconW`, `CreateWindowExW` (hidden window), `TrackPopupMenu` | User interface only |
-| Opt-In Safe Remediator (`winverdict-remediate`) | `RegCreateKeyExW`/`RegSetValueExW` (`HKCU\...\StartupApproved\Run` only), `SHEmptyRecycleBinW`, `srclient.dll!SRSetRestorePointW`, allowlisted cache file cleanup, `%USERPROFILE%\.wslconfig` | Opt-in write (after explicit Dry-Run Preview) |
+| Opt-In Safe Remediator (`winverdict-remediate`) | `RegCreateKeyExW`/`RegSetValueExW` (`HKCU\...\StartupApproved\Run` only), `SHEmptyRecycleBinW`, `IFileOperation::DeleteItem` (Recycle Bin only), `MoveFileExW` (restore), `srclient.dll!SRSetRestorePointW`, allowlisted cache file cleanup, `%USERPROFILE%\.wslconfig` | Opt-in write (after explicit Dry-Run Preview) |
 
 ## Reporting a Vulnerability
 

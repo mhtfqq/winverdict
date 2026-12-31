@@ -2,6 +2,16 @@
 
 All notable changes to **WinVerdict** are documented in this file.
 
+## [1.2.0] - 2026-12-31
+
+### Added
+- **Storage Analyzer** tab, in English, Indonesian and Thai. It analyzes a drive or folder of your choice, only when you start it, and can be cancelled.
+  - **Duplicate files:** files of the same type and size are candidates; only files whose complete content has the same SHA-256 hash are listed. Hard links to one file are not duplicates.
+  - **Largest files** with size, modification and creation time.
+  - **Largest folders** with their share, size and file count, opened level by level.
+- Selected files can be moved to the **Recycle Bin** after a dry-run preview, and restored from the Undo Journal. Nothing is selected in advance, one copy of each duplicate always remains, and files of Windows and applications are protected.
+- Files that exist only in the cloud, such as OneDrive placeholders, are skipped, so an analysis never downloads them.
+
 ## [1.1.0] - 2026-12-31
 
 ### Added
